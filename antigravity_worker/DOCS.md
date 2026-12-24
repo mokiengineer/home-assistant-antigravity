@@ -1,41 +1,43 @@
 # Antigravity for HA
 
-Home Assistant 안에서 Google Antigravity CLI를 웹 채팅으로 사용할 수 있는 앱입니다. `/config`에 직접 접근해 구성 분석·편집을 돕고, 작업 전 백업과 YAML 설정 검사를 자동으로 수행합니다. 웹 UI는 한국어와 영어를 지원합니다.
+English | [한국어 문서 (GitHub)](https://github.com/mokiengineer/home-assistant-antigravity/blob/main/antigravity_worker/DOCS.ko.md)
 
-## 시작하기
+Use Google Antigravity CLI as a web chat directly inside Home Assistant. It has direct access to `/config` to help analyze and edit your configuration, and automatically creates pre-turn backups and runs YAML configuration checks. The web UI supports both English and Korean.
 
-1. 앱을 시작한 뒤 **⚙ 설정 → Google 계정**에서 **Google 로그인**을 선택합니다.
-2. Google 인증 페이지에서 로그인하고, 받은 인증 코드 또는 인증 후 돌아온 URL을 입력합니다.
-3. **새 대화**를 열어 요청을 보내면 작업 진행 상태와 응답을 한 화면에서 확인할 수 있습니다.
+## Getting Started
 
-대화 기록은 `/data/app`, CLI 환경은 `/data/agent`에 저장되며 작업은 한 번에 하나씩 실행됩니다. 모바일에서는 좌측 상단 **☰** 버튼으로 대화 목록, 모델 사용 한도, 설정이 담긴 메뉴를 열 수 있습니다. **⚙ 설정 → 언어**에서 `자동(브라우저 언어)`, `한국어`, `English`를 전환할 수 있습니다.
+1. Start the app, then open **⚙ Settings → Google account** and click **Sign in with Google**.
+2. Sign in on the Google authentication page and paste the returned authorization code or callback URL.
+3. Open a **New chat** and send a request to view live progress and responses in one screen.
 
-## 대화 및 권한 모드
+Conversation history is stored in `/data/app`, the CLI environment is stored in `/data/agent`, and tasks run sequentially one at a time. On mobile, tap the **☰** button in the top-left corner to open the drawer with your chat list, model usage limits, and settings. You can switch between `Auto (browser language)`, `한국어`, and `English` under **⚙ Settings → Language**.
 
-- **대화 설정**: 입력창 하단에서 모델, 추론 강도, 승인 방식을 대화별로 지정할 수 있으며 다음 메시지부터 적용됩니다.
-  - **전체 접근**: `/config` 파일 편집과 터미널 명령을 추가 승인 없이 처리하며 모든 HA 상태 조회를 포함합니다.
-  - **부분 자동**: 현재 대화 폴더의 파일 편집만 자동 승인하며, 명령 실행과 HA MCP 호출은 확인 후 진행합니다.
-  - **수동**: 도구 실행 전마다 승인을 확인합니다.
-  - **자동**: CLI가 지원하는 환경에서만 표시되며, 확인이 필요한 작업은 직접 승인합니다.
-- **모델 사용 한도**: 사이드바에서 모델 그룹별 잔여 비율과 갱신 시각을 표시합니다. 작업 중 **대화 설정**, **Google 계정**, **모델 사용 한도**를 조회하면 마지막 저장 값을 먼저 표시하고 작업이 끝난 뒤 자동으로 갱신합니다.
+## Chats & Approval Modes
 
-## Home Assistant 연동 및 안전장치
+- **Chat settings**: Configure the model, reasoning effort, and approval mode per chat from the bottom of the composer; changes apply starting with the next message.
+  - **Full access**: Handles `/config` file edits and terminal commands without extra prompts, including all HA state reads.
+  - **Semi-auto**: Automatically approves file edits in the current chat folder; terminal commands and HA MCP calls still require confirmation.
+  - **Manual**: Prompts for approval before every tool call.
+  - **Auto**: Shown only when supported by the CLI; actions flagged by the CLI still require your confirmation.
+- **Model usage limits**: The sidebar displays remaining quota percentages and reset times per model group. If you inspect **Chat settings**, **Google account**, or **Model usage limits** while a task is running, cached values are shown first and refreshed automatically when the task finishes.
 
-- **공식 HA MCP (`ha-native`)**: Home Assistant 공식 MCP 서버(`/api/mcp`)만 사용하며, **설정 → 시스템 → AI**의 도구 및 읽기 전용 정책을 따릅니다. 전체 접근 모드에서는 노출된 관리 도구와 기기 제어도 자동 승인되고, 다른 모드에서는 개별 호출마다 확인합니다.
-- **백업 및 설정 검사**: `/config`를 수정하는 작업은 시작 전 자동으로 스냅샷 백업을 생성하고, YAML 파일이 변경되면 작업 종료 후 `check_config` 검사를 수행합니다.
-- **알림 및 제목**: 작업 완료·실패·중단은 Home Assistant 내부 알림(`Antigravity task completed` / `failed` / `interrupted`, 요약, `Task:` 식별자)으로 전달됩니다. 새 대화는 첫 응답에서 에이전트가 요약 제목으로 자동 갱신하며, 직접 변경한 제목은 유지됩니다. 내부 알림은 다른 HA 사용자도 볼 수 있으므로 민감 정보를 입력하지 마세요. 실행 시간과 승인 대기 시간 제한은 없으며, 앱 재시작이나 연결 종료로 중단된 작업은 중복 실행을 막기 위해 자동 재시도하지 않습니다.
+## Home Assistant Integration & Safeguards
 
-## 파일 첨부 및 작업 지침
+- **Official HA MCP (`ha-native`)**: Uses only Home Assistant's built-in MCP server (`/api/mcp`) and follows the tool exposure and read-only policies configured in **Settings → System → AI**. In **Full access** mode, exposed management tools and device controls are auto-approved; in other modes, each call requires confirmation.
+- **Backups & Config Check**: Any task that may modify `/config` automatically creates a snapshot backup before running, and runs `check_config` after completion whenever YAML files change.
+- **Notifications & Titles**: Task completion, failure, and interruption are reported via Home Assistant persistent notifications (`Antigravity task completed` / `failed` / `interrupted`, summary, and `Task:` ID). New chats are automatically renamed with a concise summary title on the first reply, while manually renamed titles are preserved. Persistent notifications are visible to all HA users, so do not include sensitive information in prompts. There are no execution or approval timeouts, and tasks interrupted by an app restart or disconnection are not retried automatically to prevent duplicate execution.
 
-- **파일 첨부**: PNG·JPEG·GIF·WebP 이미지 또는 UTF-8 텍스트·설정·코드 파일을 최대 6개, 파일당 10 MiB까지 첨부할 수 있습니다. 대화 기록에는 작업 종료 후 파일명만 남습니다.
-- **작업 지침**: **⚙ 설정 → 작업 지침**의 내용은 새 대화를 시작할 때 해당 대화 폴더의 `AGENTS.md`에 적용됩니다.
+## File Attachments & Instructions
 
-## CLI 업데이트
+- **File attachments**: Attach up to 6 PNG, JPEG, GIF, or WebP images or UTF-8 text, config, or code files (up to 10 MiB each). Only filenames are retained in conversation history after the task completes.
+- **Instructions**: Contents under **⚙ Settings → Instructions** are applied to `AGENTS.md` in each new chat's working folder.
 
-최신 공식 CLI를 주기적으로 자동 확인해 새 버전이 있으면 HA 알림과 **⚙ 설정** 배지로 알려줍니다. **⚙ 설정 → CLI 업데이트**에서 적용하면 진행 중인 작업이 끝난 뒤 교체되며, 문제가 생기면 **이전 버전 복구**로 되돌릴 수 있습니다.
+## CLI Updates
 
-## 앱 구성 옵션
+The app periodically checks Google's official CLI releases in the background and notifies you via an HA notification and a badge on **⚙ Settings** when a new version is available. Selecting **Install update** under **⚙ Settings → CLI updates** applies the update once any active task finishes, and you can revert using **Roll back** if needed.
 
-Home Assistant의 **앱 → 구성** 탭에서 다음 항목을 설정할 수 있습니다.
+## App Configuration Options
 
-- **SSH 호스트 / 포트 / 사용자 / Ed25519 호스트 공개키** (`ssh_host`, `ssh_port`, `ssh_user`, `ssh_host_key`): 원격 SSH 연결이 필요할 때 입력합니다. 앱을 시작하면 로그에 **HA SSH 앱 전용 공개키**가 출력되며, 대상 SSH 서버에 등록한 뒤 `ssh -F /data/agent/.ssh/ha_config ha-terminal`로 접속합니다. 권한을 회수하려면 SSH 서버에서 해당 공개키를 삭제합니다.
+Configure the following options in Home Assistant under the app's **Configuration** tab:
+
+- **SSH host / SSH port / SSH user / SSH host key (Ed25519)** (`ssh_host`, `ssh_port`, `ssh_user`, `ssh_host_key`): Optional settings for remote SSH access. When the app starts, its dedicated **HA SSH public key** is printed in the app logs. Register that public key on the target SSH server and connect using `ssh -F /data/agent/.ssh/ha_config ha-terminal`. To revoke access, remove the public key from the SSH server.
