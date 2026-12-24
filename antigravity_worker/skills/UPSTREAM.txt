@@ -1,0 +1,1 @@
+https://github.com/homeassistant-ai/skills @ 166defa51c606b3c77d45a9b29a459d1f993f357

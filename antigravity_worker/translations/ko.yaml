@@ -1,0 +1,13 @@
+configuration:
+  ssh_host:
+    name: SSH 호스트
+    description: 원격 터미널 연결에 사용할 SSH 서버 주소입니다. 비워 두면 SSH 설정을 생성하지 않습니다.
+  ssh_port:
+    name: SSH 포트
+    description: SSH 서버 포트 번호입니다. 기본값은 22입니다.
+  ssh_user:
+    name: SSH 사용자
+    description: SSH 접속에 사용할 사용자 계정입니다. 기본값은 root입니다.
+  ssh_host_key:
+    name: SSH 호스트 공개키 (Ed25519)
+    description: SSH 서버의 검증된 Ed25519 공개키입니다. 호스트·포트·사용자와 함께 입력해야 활성화됩니다.

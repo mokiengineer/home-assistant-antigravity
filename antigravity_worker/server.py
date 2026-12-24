@@ -1,0 +1,1434 @@
+"""Ingress UI and a serial queue for isolated Antigravity conversations."""
+
+import asyncio
+import ha_worker
+import base64
+import binascii
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import tempfile
+from urllib.parse import quote
+import uuid
+
+from aiohttp import web
+
+from acp import ACP, ACPConnectionError, ACPError, AuthenticationRequired, stop_process
+from connections import (
+    chat_title,
+    clean_agent_summary,
+    clean_agent_title,
+    deliver_notices,
+    native_broker,
+    parse_reply_metadata,
+    probe_native,
+)
+from cli_update import CLIUpdater
+from login import Login
+
+
+ROOT = Path(__file__).parent
+VERSION = "0.2.14"
+DEFAULT_CHAT_TITLES = ("새 대화", "New chat")
+
+
+class APIError(Exception):
+    def __init__(self, status, message, code=""):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.code = code
+CONFIG_IDS = ("model", "thought_level", "mode")
+APPROVAL_MODES = {"default", "accept-edits", "auto"}
+NATIVE_RULE = ("- HA 작업은 ha-native MCP(공식 Home Assistant MCP 서버)의 도구를 사용한다. "
+               "작업 결과가 불명확하면 실행을 반복하지 말고 먼저 상태를 확인한다.")
+OLD_NATIVE_RULES = (
+    "- Home Assistant 상태 조회에는 home-assistant MCP의 get_entity_state를 사용한다.",
+    ("- HA 작업은 ha-native MCP(공식 Home Assistant MCP 서버)의 도구를 우선 사용한다. "
+     "기존 상태 조회 허용 범위에 해당하거나 공식 도구로 단일 상태를 읽을 수 없을 때만 "
+     "home-assistant MCP의 get_entity_state를 사용한다. "
+     "작업 결과가 불명확하면 실행을 반복하지 말고 먼저 상태를 확인한다."),
+)
+MAX_REPLY = 250_000
+MAX_CHATS = 100
+MAX_TURNS = 40
+HA_USER = web.RequestKey("ha_user", str)
+MAX_ATTACHMENTS = 6
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+MAX_UPLOAD_BODY = MAX_ATTACHMENTS * 4 * ((MAX_ATTACHMENT_BYTES + 2) // 3) + 1024 * 1024
+DEFAULT_INSTRUCTIONS = """# Home Assistant 작업 지침
+
+- 운영 상태 확인은 읽기 전용 정보부터 시작한다.
+- Home Assistant 구성 변경, 앱 설치 및 재시작, 실기기 조작은 사용자 승인 범위에서 수행한다.
+- 인증정보와 개인키를 출력하거나 전송하지 않는다.
+"""
+TEXT_EXTENSIONS = {".txt", ".md", ".yaml", ".yml", ".json", ".csv", ".log", ".py", ".js", ".html", ".css", ".xml", ".toml", ".ini", ".sh"}
+
+
+def attachments_from(payload):
+    files = payload.get("attachments", [])
+    if not isinstance(files, list) or len(files) > MAX_ATTACHMENTS:
+        raise APIError(400, "첨부 파일은 최대 6개까지 보낼 수 있습니다.", "attachment_count")
+    result = []
+    for file in files:
+        if not isinstance(file, dict):
+            raise web.HTTPBadRequest()
+        name, encoded = file.get("name"), file.get("data")
+        if not isinstance(name, str) or not re.fullmatch(r"[^/\\\x00-\x1f\x7f]{1,120}", name):
+            raise APIError(400, "첨부 파일 이름이 올바르지 않습니다.", "attachment_name")
+        if not isinstance(encoded, str) or len(encoded) > 4 * ((MAX_ATTACHMENT_BYTES + 2) // 3):
+            raise web.HTTPRequestEntityTooLarge(max_size=MAX_ATTACHMENT_BYTES, actual_size=MAX_ATTACHMENT_BYTES + 1)
+        try:
+            name.encode("utf-8")
+            data = base64.b64decode(encoded, validate=True)
+        except (ValueError, UnicodeError, binascii.Error):
+            raise APIError(400, "첨부 파일 데이터를 읽을 수 없습니다.", "attachment_content") from None
+        if len(data) > MAX_ATTACHMENT_BYTES:
+            raise web.HTTPRequestEntityTooLarge(max_size=MAX_ATTACHMENT_BYTES, actual_size=len(data))
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            result.append({"name": name, "mime": "image/png", "data": encoded})
+        elif data.startswith(b"\xff\xd8\xff"):
+            result.append({"name": name, "mime": "image/jpeg", "data": encoded})
+        elif data.startswith((b"GIF87a", b"GIF89a")):
+            result.append({"name": name, "mime": "image/gif", "data": encoded})
+        elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            result.append({"name": name, "mime": "image/webp", "data": encoded})
+        elif Path(name).suffix.lower() in TEXT_EXTENSIONS and data and b"\x00" not in data:
+            try:
+                result.append({"name": name, "mime": "text/plain", "text": data.decode("utf-8-sig")})
+            except UnicodeError:
+                raise APIError(400, "텍스트 첨부 파일은 UTF-8 인코딩이어야 합니다.", "attachment_utf8") from None
+        else:
+            raise APIError(400, "지원하지 않는 첨부 파일 형식입니다.", "attachment_type")
+    return result
+
+
+def quota_groups(result):
+    command = result.get("command", {})
+    if result.get("status") != "SUCCESS" or command.get("name") != "usage":
+        raise ACPError("CLI에서 사용 한도를 확인하지 못했습니다. Google 로그인 상태를 확인하세요.")
+    groups = []
+    for group in command.get("data", {}).get("groups", [])[:30]:
+        buckets = []
+        for bucket in group.get("buckets", [])[:15]:
+            remaining = bucket.get("remaining_fraction")
+            reset = bucket.get("reset_time")
+            if type(remaining) not in (int, float) or not 0 <= remaining <= 1:
+                continue
+            try:
+                reset_at = datetime.fromisoformat(reset)
+                reset = reset_at.isoformat() if reset_at.tzinfo else None
+            except (TypeError, ValueError):
+                reset = None
+            buckets.append({"id": str(bucket.get("id", ""))[:120],
+                            "window": str(bucket.get("window", ""))[:40],
+                            "name": str(bucket.get("name", ""))[:120],
+                            "remaining": remaining, "reset": reset})
+        if buckets:
+            groups.append({"name": str(group.get("name", ""))[:120],
+                           "description": str(group.get("description", ""))[:360],
+                           "buckets": buckets})
+    return groups
+
+
+class Worker:
+    def __init__(self, data, command, agent_env, agent_uid):
+        self.data = data
+        self.command = command
+        self.agent_env = agent_env
+        self.agent_uid = agent_uid
+        self.db = sqlite3.connect(data / "app" / "chat.sqlite")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+            PRAGMA secure_delete = ON;
+            CREATE TABLE IF NOT EXISTS chats (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, session TEXT
+            );
+            CREATE TABLE IF NOT EXISTS turns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                prompt TEXT NOT NULL, reply TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
+            );
+            UPDATE turns SET status = 'interrupted' WHERE status IN ('running', 'cancelling');
+            CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS notices (
+                turn INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+                service TEXT NOT NULL, status TEXT NOT NULL,
+                delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(turn, service)
+            );
+            CREATE TABLE IF NOT EXISTS app_notices (
+                id TEXT PRIMARY KEY, message TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0
+            );
+        """)
+        chat_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(chats)")}
+        if "settings" not in chat_columns:
+            self.db.execute("ALTER TABLE chats ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'")
+        if "title_auto" not in chat_columns:
+            self.db.execute("ALTER TABLE chats ADD COLUMN title_auto INTEGER NOT NULL DEFAULT 0")
+            self.db.execute("""UPDATE chats SET title_auto=1 WHERE title='새 대화'
+                               AND NOT EXISTS (SELECT 1 FROM turns WHERE chat=chats.id)""")
+        if "options_cache" not in chat_columns:
+            self.db.execute("ALTER TABLE chats ADD COLUMN options_cache TEXT NOT NULL DEFAULT ''")
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(turns)")}
+        for column, spec in (
+            ("created_at", "TEXT"), ("files", "TEXT NOT NULL DEFAULT '[]'"),
+            ("file_names", "TEXT NOT NULL DEFAULT '[]'"),
+            ("activity", "TEXT NOT NULL DEFAULT '[]'"),
+            ("summary", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if column not in columns:
+                self.db.execute(f"ALTER TABLE turns ADD COLUMN {column} {spec}")
+        with self.db:
+            self.db.execute("UPDATE turns SET files='[]' WHERE status NOT IN ('queued','running','cancelling') AND files != '[]'")
+        self.wake = asyncio.Event()
+        self.permission = None
+        self.running = None
+        self.cancelled = False
+        self.acp = None
+        self.session = None
+        self.activity = {}
+        self.raw_reply = ""
+        self.last_visible_reply = ""
+        self.turn_needs_title = False
+        self.title_applied = False
+        self.native_active = False
+        self.mcp_servers = []
+        self.full_turn = False
+        self.ha_token = None
+        self.notification_services = []
+        self.permission_lock = asyncio.Lock()
+        self.progress = ""
+        self.revision = 0
+        self.last_turn_finished_at = 0.0
+
+    @property
+    def identity(self):
+        if self.agent_uid is None:
+            return {}
+        return {"user": self.agent_uid, "group": self.agent_uid, "extra_groups": (), "umask": 0o077}
+
+    async def start_agent(self, chat):
+        cwd = self.data / "workspaces" / chat
+        cwd.mkdir(mode=0o700, exist_ok=True)
+        if cwd.is_symlink():
+            raise ACPError("대화 작업 경로가 심볼릭 링크입니다.")
+        if self.agent_uid is not None:
+            os.chown(cwd, self.agent_uid, self.agent_uid, follow_symlinks=False)
+        if chat != "account-check":
+            self.seed_workspace_instructions(cwd)
+        full = chat != "account-check" and self.settings(chat)["mode"] == "full"
+        identity = self.identity
+        args = self.command
+        if full:
+            # Keep the unprivileged CLI UID. The shared config tree uses group 0.
+            identity = {**identity, "extra_groups": (0,), "umask": 0o007}
+            args = tuple(arg for arg in args if arg != "--sandbox")
+        process = await asyncio.create_subprocess_exec(
+            *args, cwd=cwd, env=self.agent_env,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, limit=2**20,
+            start_new_session=os.name == "posix", **identity,
+        )
+        agent = ACP(process, self.update, self.request_permission, process_group=os.name == "posix")
+        return agent, cwd
+
+    def seed_workspace_instructions(self, cwd):
+        path = cwd / "AGENTS.md"
+        try:
+            current = path.lstat()
+        except FileNotFoundError:
+            current = None
+        if current is not None:
+            if path.is_symlink() or not path.is_file():
+                raise ACPError("AGENTS.md는 일반 파일이어야 합니다.")
+            contents = path.read_text(encoding="utf-8")
+            migrated = contents
+            for prior in OLD_NATIVE_RULES:
+                migrated = migrated.replace(prior, NATIVE_RULE)
+            if migrated == contents and (self.agent_uid is None or current.st_uid == self.agent_uid):
+                return
+            contents = migrated.encode("utf-8")
+        else:
+            contents = self.workspace_instructions().encode("utf-8")
+        # Old root-owned files were generated from app settings on every run.
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=cwd, delete=False) as rules:
+                temporary = Path(rules.name)
+                rules.write(contents)
+                if self.agent_uid is not None:
+                    os.fchown(rules.fileno(), self.agent_uid, self.agent_uid)
+            temporary.replace(path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def instructions(self):
+        rows = self.read("SELECT value FROM app_settings WHERE key='instructions'")
+        return rows[0]["value"] if rows else DEFAULT_INSTRUCTIONS
+
+    def workspace_instructions(self):
+        rules = self.instructions()
+        if self.mcp_servers:
+            rules += "\n" + NATIVE_RULE + "\n"
+        if (self.data / "agent/.ssh/ha_config").is_file():
+            rules += "\n- 승인된 SSH 접속에는 ssh -F /data/agent/.ssh/ha_config ha-terminal을 사용한다.\n"
+        return rules
+
+    def write(self, statement, *values):
+        with self.db:
+            result = self.db.execute(statement, values)
+        self.revision += 1
+        return result
+
+    def read(self, statement, *values):
+        return self.db.execute(statement, values).fetchall()
+
+    def snapshot(self, chat):
+        turns = [dict(row) for row in self.read(
+            "SELECT id, prompt, reply, status, detail, file_names, created_at, activity FROM turns WHERE chat=? ORDER BY id", chat
+        )]
+        for turn in turns:
+            turn["attachments"] = json.loads(turn.pop("file_names"))
+            turn["activity"] = json.loads(turn["activity"])
+        saved_settings = self.settings(chat)
+        model_name = saved_settings.get("model_name") if isinstance(saved_settings.get("model_name"), str) else ""
+        if not model_name:
+            model_name = self.default_model_name()
+        worker_busy = bool(self.running) or bool(self.read(
+            "SELECT 1 FROM turns WHERE status IN ('queued','running','cancelling') LIMIT 1"
+        ))
+        result = {"title": self.read("SELECT title FROM chats WHERE id=?", chat)[0]["title"],
+                  "full_access": saved_settings["mode"] == "full",
+                  "model_name": model_name,
+                  "worker_busy": worker_busy,
+                  "turns": turns}
+        if self.running and self.running["chat"] == chat:
+            result["progress"] = self.progress
+            if self.permission:
+                token, options, _, title = self.permission
+                result["permission"] = {"token": token, "options": options, "title": title}
+        return result
+
+    def record_activity(self, key, kind, *, title=None, status=None, approval=None):
+        previous = self.activity.get(key)
+        if previous is None and len(self.activity) >= 60:
+            return
+        entry = dict(previous or {"kind": kind})
+        if isinstance(title, str) and title.strip():
+            entry["title"] = " ".join(title.split())[:240].encode("utf-8", "replace").decode("utf-8")
+        if status in ("pending", "in_progress", "completed", "failed", "cancelled", "interrupted"):
+            entry["status"] = status
+        if approval is not None:
+            entry["approval"] = approval
+        if entry != previous:
+            self.activity[key] = entry
+            self.write("UPDATE turns SET activity=? WHERE id=?",
+                       json.dumps(list(self.activity.values())), self.running["id"])
+
+    def announce(self, message):
+        if self.progress != message:
+            self.progress = message
+            self.revision += 1
+
+    def update(self, params):
+        if self.cancelled or not self.running or not self.session or params.get("sessionId") != self.session:
+            return
+        message = params.get("update", {})
+        if not isinstance(message, dict):
+            return
+        kind = message.get("sessionUpdate")
+        if kind == "agent_message_chunk":
+            self.announce("답변을 작성하고 있습니다.")
+            content = message.get("content", {})
+            chunk = content.get("text") if content.get("type") == "text" else None
+            if isinstance(chunk, str):
+                remaining = (MAX_REPLY + 4096) - len(self.raw_reply)
+                if remaining > 0:
+                    self.raw_reply += chunk[:remaining]
+                visible, parsed_title, _ = parse_reply_metadata(self.raw_reply, streaming=True)
+                if self.turn_needs_title and not self.title_applied and parsed_title:
+                    title = clean_agent_title(parsed_title)
+                    if title:
+                        self.write(
+                            "UPDATE chats SET title=?, title_auto=0 WHERE id=? AND title_auto=1",
+                            title, self.running["chat"],
+                        )
+                        self.title_applied = True
+                        self.turn_needs_title = False
+                clipped = visible[:MAX_REPLY]
+                if clipped != self.last_visible_reply:
+                    self.last_visible_reply = clipped
+                    self.write("UPDATE turns SET reply=? WHERE id=?", clipped, self.running["id"])
+        elif kind in {"tool_call", "tool_call_update"}:
+            state = message.get("status")
+            if state in ("completed", "failed"):
+                self.announce("작업 결과를 확인하고 있습니다." if state == "completed" else "작업 오류를 확인하고 있습니다.")
+            elif state in ("pending", "in_progress") or kind == "tool_call":
+                self.announce({"read": "파일을 읽고 있습니다.", "edit": "파일을 편집하고 있습니다.",
+                               "search": "관련 자료를 찾고 있습니다.", "execute": "명령을 처리하고 있습니다.",
+                               "fetch": "정보를 조회하고 있습니다."}.get(message.get("kind"), "도구를 사용하고 있습니다."))
+            tool_id = message.get("toolCallId")
+            if isinstance(tool_id, str) and 0 < len(tool_id) <= 256:
+                self.record_activity(("tool", tool_id), "tool", title=message.get("title"),
+                                     status=message.get("status"))
+        elif kind == "agent_thought_chunk":
+            # Only the progress signal is kept. Plan entries provide user-facing summaries.
+            self.announce("요청과 작업 결과를 검토하고 있습니다.")
+            self.record_activity(("progress",), "progress", title="요청 및 작업 결과 검토")
+        elif kind == "plan" and isinstance(message.get("entries"), list):
+            for index, entry in enumerate(message["entries"][:20]):
+                if isinstance(entry, dict):
+                    if entry.get("status") == "in_progress" and isinstance(entry.get("content"), str):
+                        self.announce("진행 중 / " + " ".join(entry["content"].split())[:180])
+                    self.record_activity(("plan", index), "plan", title=entry.get("content"),
+                                         status=entry.get("status"))
+
+    async def request_permission(self, params):
+        # Parallel CLI requests wait their turn instead of being silently denied.
+        async with self.permission_lock:
+            return await self.decide_permission(params)
+
+    async def decide_permission(self, params):
+        cancelled = {"outcome": {"outcome": "cancelled"}}
+        if self.cancelled or not self.running or not self.session or params.get("sessionId") != self.session or self.permission:
+            return cancelled
+        # Return allow_once to the CLI. The app owns and can revoke chat-scoped grants.
+        tool = params.get("toolCall")
+        title = tool.get("title") if isinstance(tool, dict) else None
+        if not isinstance(title, str) or not title.strip():
+            return cancelled
+        supplied = params.get("options")
+        if not isinstance(supplied, list):
+            return cancelled
+        options = [
+            {"id": option["optionId"], "kind": option["kind"]}
+            for option in supplied[:16]
+            if isinstance(option, dict)
+            and isinstance(option.get("optionId"), str) and 0 < len(option["optionId"]) <= 128
+            and option.get("kind") in ("allow_once", "reject_once")
+        ]
+        if not options:
+            return cancelled
+        tool_id = tool.get("toolCallId")
+        key = ("tool", tool_id) if isinstance(tool_id, str) and 0 < len(tool_id) <= 256 else ("approval", uuid.uuid4().hex)
+        if self.full_turn:
+            option = next((item for item in options if item["kind"] == "allow_once"), None)
+            if option:
+                self.record_activity(key, "tool", title=title, approval="approved_full")
+                return {"outcome": {"outcome": "selected", "optionId": option["id"]}}
+        self.record_activity(key, "tool", title=title, approval="requested")
+        future = asyncio.get_running_loop().create_future()
+        self.permission = (secrets.token_urlsafe(24), options, future, title)
+        self.revision += 1
+        decision = "cancelled"
+        try:
+            selected = await future
+            if selected:
+                option = next(item for item in options if item["id"] == selected)
+                decision = "approved" if option["kind"] == "allow_once" else "rejected"
+                return {"outcome": {"outcome": "selected", "optionId": selected}}
+            return cancelled
+        finally:
+            self.record_activity(key, "tool", approval=decision)
+            self.permission = None
+            self.revision += 1
+
+    async def cancel(self):
+        self.cancelled = True
+        if self.permission:
+            future = self.permission[2]
+            if not future.done():
+                future.set_result(None)
+        if self.acp and self.session:
+            try:
+                await asyncio.wait_for(self.acp.send(method="session/cancel", params={
+                    "sessionId": self.session
+                }), 1)
+            except (OSError, TimeoutError):
+                pass
+
+    async def run_turn(self, turn):
+        self.running = turn
+        self.progress = "작업 전 HA 설정을 백업하고 있습니다."
+        self.cancelled = False
+        self.activity = {}
+        title_row = self.read("SELECT title_auto FROM chats WHERE id=?", turn["chat"])
+        self.turn_needs_title = bool(title_row and title_row[0]["title_auto"])
+        self.raw_reply = ""
+        self.last_visible_reply = ""
+        self.title_applied = False
+        self.write("UPDATE turns SET status='running' WHERE id=?", turn["id"])
+        status, detail = "failed", ""
+        backup = None
+        try:
+            try:
+                backup = await asyncio.to_thread(ha_worker.snapshot, turn["id"])
+            except Exception:
+                raise ACPError("HA 설정 사전 백업 실패로 작업을 시작하지 않았습니다.") from None
+            if self.cancelled:
+                return
+            self.announce("대화와 작업 환경을 준비하고 있습니다.")
+            self.acp, cwd = await self.start_agent(turn["chat"])
+            self.session, result = await self.open_session(self.acp, turn["chat"], cwd)
+            settings = self.settings(turn["chat"])
+            applied = await self.apply_settings(self.acp, self.session, result, settings)
+            self.remember_model_name(turn["chat"], applied)
+            self.save_config_cache(turn["chat"], applied)
+            self.full_turn = settings["mode"] == "full" and applied.get("mode", {}).get("current") == "full"
+            self.announce("요청을 확인하고 있습니다.")
+            self.native_active = True
+            status, detail = await self.prompt(turn)
+        except (ACPError, OSError, TimeoutError, AttributeError, KeyError, TypeError, ValueError) as error:
+            detail = str(error) if isinstance(error, ACPError) else "CLI 연결 또는 요청 처리에 실패했습니다."
+            if isinstance(error, (ACPConnectionError, OSError, TimeoutError)):
+                status = "interrupted"
+        except asyncio.CancelledError:
+            status, detail = "interrupted", "앱 종료로 연결이 중단되었습니다. 적용 결과를 확인한 뒤 이어서 요청하세요."
+            raise
+        finally:
+            self.native_active = self.full_turn = False
+            try:
+                if self.acp:
+                    try:
+                        await self.acp.close()
+                    except (TimeoutError, OSError):
+                        # Cleanup cannot change the outcome reported by the model.
+                        detail = detail or "CLI 정리가 지연되었습니다."
+            finally:
+                self.acp = self.session = None
+                if backup:
+                    self.announce("설정 변경 여부와 검사 결과를 확인하고 있습니다.")
+                    try:
+                        note, failed = await ha_worker.finish(backup, self.ha_token)
+                    except Exception:
+                        note, failed = "설정 변경 확인 실패 / 백업 보존", True
+                    if failed and status == "completed":
+                        status = "failed"
+                    detail = " / ".join(filter(None, (detail, note)))
+                if status != "completed" or self.cancelled:
+                    for key, item in self.activity.items():
+                        if item.get("status") in ("pending", "in_progress"):
+                            self.record_activity(key, item["kind"],
+                                                 status="cancelled" if self.cancelled else "interrupted")
+                final_status = "cancelled" if self.cancelled else status
+                if self.raw_reply:
+                    visible, parsed_title, parsed_summary = parse_reply_metadata(self.raw_reply, streaming=False)
+                    final_reply = visible[:MAX_REPLY]
+                    final_summary = clean_agent_summary(parsed_summary)
+                    final_title = (
+                        clean_agent_title(parsed_title)
+                        if (self.turn_needs_title and not self.title_applied and parsed_title)
+                        else ""
+                    )
+                else:
+                    final_reply = None
+                    final_summary = ""
+                    final_title = ""
+                with self.db:
+                    if final_reply is not None:
+                        self.db.execute(
+                            "UPDATE turns SET reply=?, summary=?, status=?, detail=?, files='[]' WHERE id=?",
+                            (final_reply, final_summary, final_status, detail, turn["id"]),
+                        )
+                    else:
+                        self.db.execute(
+                            "UPDATE turns SET summary=?, status=?, detail=?, files='[]' WHERE id=?",
+                            (final_summary, final_status, detail, turn["id"]),
+                        )
+                    if final_title:
+                        self.db.execute(
+                            "UPDATE chats SET title=?, title_auto=0 WHERE id=? AND title_auto=1",
+                            (final_title, turn["chat"]),
+                        )
+                    elif final_status == "completed" and self.turn_needs_title and not self.title_applied:
+                        self.db.execute(
+                            "UPDATE chats SET title_auto=0 WHERE id=? AND title_auto=1",
+                            (turn["chat"],),
+                        )
+                    if final_status in ("completed", "failed", "interrupted"):
+                        self.db.executemany("INSERT OR IGNORE INTO notices(turn,service,status) VALUES (?,?,?)",
+                                            [(turn["id"], service, final_status)
+                                             for service in self.notification_services])
+                self.raw_reply = ""
+                self.last_visible_reply = ""
+                self.turn_needs_title = False
+                self.title_applied = False
+                self.revision += 1
+                self.running = None
+                self.last_turn_finished_at = asyncio.get_running_loop().time()
+
+    async def initialize(self, agent):
+        init = await agent.request("initialize", {
+            "protocolVersion": 1, "clientCapabilities": {},
+            "clientInfo": {"name": "home-assistant-antigravity", "version": VERSION},
+        }, timeout=60)
+        if type(init.get("protocolVersion")) is not int or init["protocolVersion"] != 1:
+            raise ACPError("지원하지 않는 CLI 프로토콜 버전입니다.")
+        agent.capabilities = init.get("agentCapabilities", {})
+        return agent.capabilities
+
+    async def account(self, logout=False):
+        agent, cwd = await self.start_agent("account-check")
+        try:
+            caps = await self.initialize(agent)
+            if logout:
+                if "logout" not in caps.get("auth", {}):
+                    raise ACPError("이 CLI에서는 로그아웃을 지원하지 않습니다.")
+                await agent.request("logout", {})
+                return {"signed_in": False}
+            try:
+                session = await agent.request("session/new", {"cwd": str(cwd), "mcpServers": []})
+            except AuthenticationRequired:
+                return {"signed_in": False}
+            tier = session.get("_meta", {}).get("antigravity", {}).get("tier", {})
+            if "close" in caps.get("sessionCapabilities", {}) and session.get("sessionId"):
+                try:
+                    await agent.request("session/close", {"sessionId": session["sessionId"]}, timeout=5)
+                except (ACPError, TimeoutError):
+                    pass
+            return {"signed_in": True, "tier": str(tier.get("name", ""))[:80]}
+        finally:
+            await agent.close()
+
+    @staticmethod
+    def _tier_name(result):
+        if not isinstance(result, dict):
+            return ""
+        meta = result.get("_meta")
+        ag = meta.get("antigravity") if isinstance(meta, dict) else None
+        tier = ag.get("tier") if isinstance(ag, dict) else None
+        name = tier.get("name") if isinstance(tier, dict) else None
+        return name.strip()[:80] if isinstance(name, str) else ""
+
+    def remember_account(self, signed_in, tier=None):
+        cached = load_account_cache(self)
+        tier_text = tier.strip()[:80] if isinstance(tier, str) else ""
+        if signed_in and not tier_text and cached and cached.get("signed_in"):
+            tier_text = cached.get("tier", "")
+        save_account_cache(self, {
+            "signed_in": bool(signed_in),
+            "tier": tier_text,
+            "checked": datetime.now(timezone.utc).isoformat(),
+        })
+
+    async def open_session(self, agent, chat, cwd):
+        caps = await self.initialize(agent)
+        args = {"cwd": str(cwd), "mcpServers": self.mcp_servers}
+        saved = self.read("SELECT session FROM chats WHERE id=?", chat)[0]["session"]
+        if saved:
+            if not caps.get("loadSession"):
+                raise ACPError("이 CLI에서 저장된 세션을 다시 열 수 없습니다.")
+            result = await agent.request("session/load", {**args, "sessionId": saved}, timeout=180)
+            self.remember_account(True, self._tier_name(result))
+            return saved, result
+        result = await agent.request("session/new", args, timeout=180)
+        session = result.get("sessionId")
+        if not isinstance(session, str) or not session:
+            raise ACPError("CLI가 유효한 세션을 반환하지 않았습니다.")
+        self.write("UPDATE chats SET session=? WHERE id=?", session, chat)
+        self.remember_account(True, self._tier_name(result))
+        return session, result
+
+    @staticmethod
+    def options(result):
+        available = {}
+        for option in result.get("configOptions", []):
+            key = option.get("id")
+            if key not in CONFIG_IDS or option.get("type") != "select":
+                continue
+            choices = [
+                {"value": item["value"], "name": item["name"][:120]}
+                for item in option.get("options", [])
+                if isinstance(item.get("value"), str) and isinstance(item.get("name"), str)
+                and (key != "mode" or item["value"] in APPROVAL_MODES)
+            ]
+            available[key] = {"current": option.get("currentValue"), "choices": choices}
+        return available
+
+    async def apply_settings(self, agent, session, result, choices, *, required=None):
+        options = self.options(result)
+        for key in CONFIG_IDS:
+            selected = choices.get(key)
+            if key == "mode" and selected == "full":
+                selected = "default"
+            option = options.get(key, {})
+            if not any(item["value"] == selected for item in option.get("choices", [])):
+                if key == required:
+                    raise APIError(400, "지원하지 않는 설정입니다.", "unsupported_setting")
+                continue
+            if option["current"] != selected:
+                updated = await agent.request("session/set_config_option", {
+                    "sessionId": session, "configId": key, "value": selected,
+                })
+                options = self.options(updated)
+                if options.get(key, {}).get("current") != selected:
+                    raise ACPError("CLI가 설정 변경을 확인하지 않았습니다.")
+        mode = options.get("mode")
+        if mode and any(item["value"] == "default" for item in mode["choices"]):
+            mode["choices"].insert(0, {"value": "full", "name": "전체 접근"})
+            if choices.get("mode") == "full" and mode["current"] == "default":
+                mode["current"] = "full"
+        return options
+
+    @staticmethod
+    def model_name_from(options):
+        model = options.get("model") if isinstance(options, dict) else None
+        if not isinstance(model, dict):
+            return ""
+        current = model.get("current")
+        for item in model.get("choices", []):
+            if item.get("value") == current and isinstance(item.get("name"), str):
+                return item["name"].strip()[:120]
+        return ""
+
+    def default_model_name(self):
+        rows = self.read("SELECT value FROM app_settings WHERE key='last_model_name'")
+        return rows[0]["value"] if rows else ""
+
+    def remember_model_name(self, chat, options):
+        name = self.model_name_from(options)
+        if not name:
+            return
+        rows = self.read("SELECT settings FROM chats WHERE id=?", chat)
+        if not rows:
+            return
+        saved = json.loads(rows[0]["settings"])
+        chat_changed = saved.get("model_name") != name
+        default_changed = self.default_model_name() != name
+        if not chat_changed and not default_changed:
+            return
+        with self.db:
+            if chat_changed:
+                saved["model_name"] = name
+                self.db.execute("UPDATE chats SET settings=? WHERE id=?", (json.dumps(saved), chat))
+            if default_changed:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('last_model_name',?)",
+                    (name,),
+                )
+        if chat_changed:
+            self.revision += 1
+
+    def save_config_cache(self, chat, options):
+        cleaned = normalize_config_options(options)
+        if not cleaned:
+            return
+        encoded = json.dumps(cleaned, ensure_ascii=False)
+        with self.db:
+            self.db.execute("UPDATE chats SET options_cache=? WHERE id=?", (encoded, chat))
+            self.db.execute(
+                "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('config_options_cache',?)",
+                (encoded,),
+            )
+
+    def cached_config_options(self, chat):
+        base = {}
+        rows = self.read("SELECT options_cache FROM chats WHERE id=?", chat)
+        if rows and rows[0]["options_cache"]:
+            try:
+                base = normalize_config_options(json.loads(rows[0]["options_cache"]))
+            except (TypeError, ValueError):
+                base = {}
+        if not base:
+            global_rows = self.read("SELECT value FROM app_settings WHERE key='config_options_cache'")
+            if global_rows:
+                try:
+                    base = normalize_config_options(json.loads(global_rows[0]["value"]))
+                except (TypeError, ValueError):
+                    base = {}
+        if not base:
+            return {}
+        saved = self.settings(chat)
+        merged = {}
+        for key in CONFIG_IDS:
+            option = base.get(key)
+            if not option:
+                continue
+            current = option["current"]
+            candidate = saved.get(key)
+            if isinstance(candidate, str) and any(item["value"] == candidate for item in option["choices"]):
+                current = candidate
+            merged[key] = {"current": current, "choices": option["choices"]}
+        return merged
+
+    def settings(self, chat):
+        saved = json.loads(self.read("SELECT settings FROM chats WHERE id=?", chat)[0]["settings"])
+        if saved.pop("access_v2", False) is not True:
+            saved["mode"] = "full"
+        return {"mode": "default", **saved}
+
+    async def configure(self, chat, key, selected):
+        agent, cwd = await self.start_agent(chat)
+        try:
+            session, result = await self.open_session(agent, chat, cwd)
+            choices = self.settings(chat)
+            if key:
+                choices[key] = selected
+                if key == "model":
+                    choices.pop("thought_level", None)
+            options = await self.apply_settings(agent, session, result, choices, required=key)
+            self.save_config_cache(chat, options)
+            if key:
+                confirmed = {
+                    k: option["current"] for k, option in options.items()
+                    if any(item["value"] == option["current"] for item in option["choices"])
+                }
+                model_name = self.model_name_from(options)
+                if model_name:
+                    confirmed["model_name"] = model_name
+                confirmed["access_v2"] = True
+                self.write("UPDATE chats SET settings=? WHERE id=?", json.dumps(confirmed), chat)
+                if model_name and self.default_model_name() != model_name:
+                    with self.db:
+                        self.db.execute(
+                            "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('last_model_name',?)",
+                            (model_name,),
+                        )
+            else:
+                self.remember_model_name(chat, options)
+            return options
+        finally:
+            await agent.close()
+
+    async def command_result(self, command):
+        process = await asyncio.create_subprocess_exec(
+            *command, cwd=self.data / "agent", env=self.agent_env,
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, start_new_session=os.name == "posix",
+            **self.identity,
+        )
+        try:
+            async with asyncio.timeout(20):
+                try:
+                    await process.stdout.readexactly(256_001)
+                except asyncio.IncompleteReadError as output:
+                    data = output.partial
+                else:
+                    raise ACPError("CLI 사용 한도 응답이 너무 큽니다.")
+                result = json.loads(data)
+                code = await process.wait()
+                return code, result
+        finally:
+            await stop_process(process, process_group=os.name == "posix")
+
+    async def prompt(self, turn):
+        if self.cancelled:
+            return "cancelled", ""
+        content = [{"type": "text", "text": turn["prompt"] or "첨부 파일을 검토해 주세요."}]
+        preamble = []
+        if self.full_turn:
+            preamble.append(
+                "HA 작업 경로는 /config 이며 SSH 대신 직접 접근한다. /config/AGENTS.md가 있으면 준수한다. "
+                "현재 대화 폴더는 임시 작업용이다. 원본에 쓰기 권한이 없으면 같은 폴더에서 안전하게 원자적 교체한다. "
+                "주요 설정은 작업 전 백업되고 YAML 변경 시 종료 후 검사된다. 인증정보와 개인정보를 노출하지 않는다. "
+                "사용자가 요청한 범위에서만 변경하고 재시작 및 기기 제어는 명시적으로 요청받은 경우만 수행한다."
+            )
+        if self.turn_needs_title:
+            preamble.append(
+                "최종 답변의 맨 첫 단독 줄(코드 블록 밖)에 `<!-- agy-title: 요약 제목 -->` 형식으로 "
+                "대화 주제를 20자 내외로 간결하게 요약한 제목을 작성한다. 첫 요청 문장을 그대로 복사하지 말고, "
+                "마크다운·따옴표·인증정보·개인정보를 포함하지 않는다."
+            )
+        preamble.append(
+            "최종 답변의 맨 마지막 단독 줄(코드 블록 밖)에 `<!-- agy-summary: 결과 요약 -->` 형식으로 "
+            "응답 또는 작업 결과를 평문 1~2문장(140자 이내, 줄바꿈·마크다운·인증정보·개인정보 제외)으로 요약해 작성한다."
+        )
+        content.insert(0, {"type": "text", "text": "\n".join(preamble) + "\n"})
+        capabilities = self.acp.capabilities.get("promptCapabilities", {})
+        for index, file in enumerate(json.loads(turn["files"])):
+            if file["mime"].startswith("image/"):
+                if not capabilities.get("image"):
+                    raise ACPError("선택한 CLI에서 이미지 첨부를 지원하지 않습니다.")
+                content.extend([{"type": "text", "text": "첨부 이미지: " + file["name"]},
+                                {"type": "image", "data": file["data"], "mimeType": file["mime"]}])
+            else:
+                if not capabilities.get("embeddedContext"):
+                    raise ACPError("선택한 CLI에서 텍스트 파일 첨부를 지원하지 않습니다.")
+                content.append({"type": "resource", "resource": {
+                    "uri": f"attachment:///{index}/{quote(file['name'])}",
+                    "mimeType": "text/plain", "text": file["text"],
+                }})
+        request = asyncio.create_task(self.acp.request("session/prompt", {
+            "sessionId": self.session, "prompt": content
+        }, timeout=None))
+        try:
+            while not request.done():
+                await asyncio.wait({request}, timeout=0.2)
+                if self.cancelled and not request.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(request), 3)
+                    except (TimeoutError, ACPError, OSError):
+                        pass
+                    return "cancelled", ""
+            reason = request.result().get("stopReason")
+            if reason == "cancelled":
+                return "cancelled", ""
+            if reason == "end_turn":
+                return "completed", ""
+            return "failed", "CLI가 응답을 끝까지 생성하지 못했습니다."
+        finally:
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+
+    async def queue(self, auxiliary):
+        while True:
+            # Wait for the current CLI operation before taking the next turn.
+            async with auxiliary:
+                pass
+            turns = self.read("SELECT * FROM turns WHERE status='queued' ORDER BY id LIMIT 1")
+            if turns:
+                await self.run_turn(turns[0])
+            else:
+                self.wake.clear()
+                await self.wake.wait()
+
+
+def load_quota_cache(worker):
+    rows = worker.read("SELECT value FROM app_settings WHERE key='quota_cache'")
+    if not rows:
+        return None
+    try:
+        data = json.loads(rows[0]["value"])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("groups"), list):
+        return None
+    checked = data.get("checked")
+    if checked is not None and not isinstance(checked, str):
+        return None
+    return {"groups": data["groups"], "checked": checked}
+
+
+def save_quota_cache(worker, cache):
+    with worker.db:
+        if cache is None:
+            worker.db.execute("DELETE FROM app_settings WHERE key='quota_cache'")
+        else:
+            worker.db.execute(
+                "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('quota_cache',?)",
+                (json.dumps(cache, ensure_ascii=False),),
+            )
+
+
+def normalize_config_options(data):
+    if not isinstance(data, dict):
+        return {}
+    cleaned = {}
+    for key in CONFIG_IDS:
+        entry = data.get(key)
+        if not isinstance(entry, dict):
+            continue
+        raw_choices = entry.get("choices")
+        if not isinstance(raw_choices, list):
+            continue
+        choices = [
+            {"value": item["value"], "name": item["name"][:120]}
+            for item in raw_choices
+            if isinstance(item, dict)
+            and isinstance(item.get("value"), str)
+            and isinstance(item.get("name"), str)
+        ]
+        if not choices:
+            continue
+        current = entry.get("current")
+        cleaned[key] = {
+            "current": current if isinstance(current, str) else None,
+            "choices": choices,
+        }
+    return cleaned
+
+
+def load_account_cache(worker):
+    rows = worker.read("SELECT value FROM app_settings WHERE key='account_cache'")
+    if not rows:
+        return None
+    try:
+        data = json.loads(rows[0]["value"])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("signed_in"), bool):
+        return None
+    tier = data.get("tier", "")
+    checked = data.get("checked")
+    if not isinstance(tier, str) or (checked is not None and not isinstance(checked, str)):
+        return None
+    return {"signed_in": data["signed_in"], "tier": tier[:80], "checked": checked}
+
+
+def save_account_cache(worker, cache):
+    with worker.db:
+        if cache is None:
+            worker.db.execute("DELETE FROM app_settings WHERE key='account_cache'")
+        else:
+            worker.db.execute(
+                "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('account_cache',?)",
+                (json.dumps(cache, ensure_ascii=False),),
+            )
+
+
+def clear_config_caches(worker):
+    with worker.db:
+        worker.db.execute("DELETE FROM app_settings WHERE key='config_options_cache'")
+        worker.db.execute("UPDATE chats SET options_cache='' WHERE options_cache != ''")
+
+
+def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent_uid=None,
+               login_command=None, quota_command=None, supervisor_token=None, enable_cli_updates=False,
+               cli_check_interval=None, cli_initial_delay=None):
+    worker = Worker(data, command, agent_env, agent_uid)
+    login = Login(login_command, agent_env, agent_uid, data / "agent") if login_command else None
+    auxiliary = asyncio.Lock()
+    quota_cache = load_quota_cache(worker)
+    quota_cached_at = 0.0
+    read_auxiliary = 0
+
+    def cli_idle():
+        return not (login and login.busy) and not worker.running and not worker.read(
+            "SELECT 1 FROM turns WHERE status IN ('queued','running','cancelling') LIMIT 1"
+        )
+
+    def apply_cli(binary, _version):
+        nonlocal quota_command, quota_cached_at
+        def replace_binary(arguments):
+            return tuple(str(binary) if value == "/usr/local/bin/agy" else value for value in arguments)
+        worker.command = replace_binary(command)
+        if login:
+            login.command = replace_binary(login_command)
+        if quota_command:
+            quota_command = replace_binary(original_quota_command)
+        quota_cached_at = 0.0
+
+    def cli_notice(message):
+        worker.write("INSERT OR REPLACE INTO app_notices(id,message,delivered) VALUES ('cli-update',?,0)", message)
+
+    original_quota_command = quota_command
+    updater_kwargs = {}
+    if cli_check_interval is not None:
+        updater_kwargs["check_interval"] = cli_check_interval
+    if cli_initial_delay is not None:
+        updater_kwargs["initial_delay"] = cli_initial_delay
+    updater = CLIUpdater(data, os.environ.get("AGY_VERSION", "0.0.0"), apply_cli,
+                         cli_idle, auxiliary, cli_notice, **updater_kwargs) if enable_cli_updates else None
+
+    worker.ha_token = supervisor_token
+    bridge = ha_worker.Bridge(worker, lambda: cli_idle() and not auxiliary.locked())
+
+    def ensure_idle():
+        if auxiliary.locked() or (login and login.busy) or worker.read(
+            "SELECT 1 FROM turns WHERE status IN ('queued','running','cancelling') LIMIT 1"
+        ):
+            raise APIError(409, "다른 작업이 진행 중입니다. 잠시 후 다시 시도하세요.", "busy")
+
+    @web.middleware
+    async def ingress(request, handler):
+        # Only prompt uploads require the larger body allowance.
+        if request.method == "POST" and not re.fullmatch(r"/api/chats/[0-9a-f]{32}/prompt", request.path):
+            if request.content_length is not None and request.content_length > 1_048_576:
+                raise web.HTTPRequestEntityTooLarge(max_size=1_048_576, actual_size=request.content_length)
+        if request.path == "/worker/v1":
+            return await bridge.handle(request)
+        if request.path == "/health" and request.remote == "127.0.0.1":
+            return web.Response(text="ok")
+        groups = request.headers.get("X-Remote-User-Groups", "").split(",")
+        user = request.headers.get("X-Remote-User-Id", "")
+        if (request.remote != ingress_ip or "system-admin" not in groups
+                or not re.fullmatch(r"[a-f0-9]{32}", user)):
+            raise web.HTTPForbidden()
+        request[HA_USER] = user
+        if request.method == "POST" and (
+            request.content_type != "application/json" or request.headers.get("X-Agy-UI") != "1"
+            or request.headers.get("Sec-Fetch-Site") == "cross-site"
+        ):
+            raise web.HTTPForbidden()
+        try:
+            return await handler(request)
+        except APIError as err:
+            payload = {"error": err.message}
+            if err.code:
+                payload["code"] = err.code
+            return web.json_response(payload, status=err.status)
+
+    async def security_headers(request, response):
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if not request.path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "no-store"
+
+    async def lifecycle(_app):
+        if updater:
+            await updater.restore()
+            updater.start_monitor()
+        print("HA worker", VERSION, "CLI", updater.current["version"] if updater else "bundled",
+              "configuration", (ha_worker.ROOT / "configuration.yaml").is_file(), flush=True)
+        if agent_uid is not None:
+            probe = await asyncio.create_subprocess_exec(
+                "/usr/local/bin/python", "-c",
+                "import os;print('HA access probe',os.access('/config/configuration.yaml',os.R_OK),os.access('/config',os.W_OK),os.access('/config/packages',os.W_OK))",
+                env=agent_env, **{**worker.identity, "extra_groups": (0,)})
+            await probe.wait()
+        if supervisor_token:
+            try:
+                await probe_native(worker, VERSION)
+            except Exception as exc:
+                print("HA native MCP probe failed", type(exc).__name__, flush=True)
+        queue = asyncio.create_task(worker.queue(auxiliary))
+        notifications = asyncio.create_task(deliver_notices(worker, supervisor_token)) if supervisor_token else None
+        yield
+        if updater:
+            await updater.close()
+        queue.cancel()
+        await asyncio.gather(queue, return_exceptions=True)
+        if notifications:
+            notifications.cancel()
+            await asyncio.gather(notifications, return_exceptions=True)
+        if login:
+            await login.close()
+        worker.db.close()
+
+    async def index(_request):
+        return web.FileResponse(ROOT / "web" / "index.html", headers={
+            "Content-Security-Policy": (
+                "default-src 'self'; object-src 'none'; base-uri 'none'; "
+                "form-action 'none'; frame-ancestors 'self'"
+            ),
+        })
+
+    async def cli_update(request):
+        if not updater:
+            raise web.HTTPNotFound()
+        if request.method == "POST":
+            payload = await body(request)
+            if set(payload) != {"action"} or payload["action"] not in ("check", "install", "rollback"):
+                raise web.HTTPBadRequest()
+            if not updater.start(payload["action"]):
+                raise APIError(409, "CLI 업데이트 작업이 이미 진행 중입니다.", "cli_update_busy")
+            return web.json_response(updater.snapshot(), status=202)
+        return web.json_response(updater.snapshot())
+
+    async def cli_version(_request):
+        snap = updater.snapshot() if updater else None
+        return web.json_response({
+            "app": VERSION,
+            "cli": snap["current"] if snap else os.environ.get("AGY_VERSION", "unknown"),
+            "cli_update_available": bool(snap and snap["available"]),
+            "cli_latest": snap["latest"] if snap else None,
+        })
+
+    async def chats(_request):
+        if _request.query.get("summary") == "1":
+            rows = worker.read("""
+                SELECT c.id, c.title,
+                substr(CASE WHEN t.summary != '' THEN t.summary WHEN t.reply = '' THEN t.prompt ELSE t.reply END,1,160)
+                AS preview, t.status, t.created_at
+                FROM chats c LEFT JOIN turns t ON t.id = (
+                    SELECT max(id) FROM turns WHERE chat=c.id
+                )
+                ORDER BY coalesce(t.id, 0) DESC, c.rowid DESC
+            """)
+            return web.json_response([dict(row) for row in rows])
+        rows = worker.read("SELECT id, title FROM chats ORDER BY rowid DESC")
+        return web.json_response([dict(row) for row in rows])
+
+    async def body(request):
+        try:
+            payload = await request.json()
+        except (ValueError, UnicodeError):
+            raise web.HTTPBadRequest() from None
+        if not isinstance(payload, dict):
+            raise web.HTTPBadRequest()
+        return payload
+
+    def value(payload, key, limit):
+        result = payload.get(key)
+        if not isinstance(result, str) or not result.strip() or len(result) > limit:
+            raise web.HTTPBadRequest()
+        try:
+            result.encode("utf-8")
+        except UnicodeError:
+            raise web.HTTPBadRequest() from None
+        return result.strip()
+
+    async def create(request):
+        title = value(await body(request), "title", 120)
+        if worker.read("SELECT COUNT(*) AS n FROM chats")[0]["n"] >= MAX_CHATS:
+            raise APIError(429, f"대화는 최대 {MAX_CHATS}개까지 보관할 수 있습니다. 오래된 대화를 삭제한 뒤 다시 시도하세요.", "chat_limit")
+        chat = uuid.uuid4().hex
+        title_auto = 1 if title in DEFAULT_CHAT_TITLES else 0
+        worker.write("INSERT INTO chats(id, title, title_auto) VALUES (?, ?, ?)", chat, title, title_auto)
+        return web.json_response({"id": chat}, status=201)
+
+    async def chat_action(request):
+        nonlocal read_auxiliary
+        chat = request.match_info["chat"]
+        if not worker.read("SELECT 1 FROM chats WHERE id=?", chat):
+            raise web.HTTPNotFound()
+        action = request.match_info["action"]
+        payload = await body(request)
+        if action == "rename":
+            worker.write("UPDATE chats SET title=?, title_auto=0 WHERE id=?", value(payload, "title", 120), chat)
+        elif action == "delete":
+            if auxiliary.locked():
+                raise web.HTTPConflict()
+            if worker.read("SELECT 1 FROM turns WHERE chat=? AND status IN ('queued','running','cancelling')", chat):
+                raise web.HTTPConflict()
+            worker.write("DELETE FROM chats WHERE id=?", chat)
+        elif action == "prompt":
+            if (auxiliary.locked() and not read_auxiliary) or (login and login.busy):
+                raise APIError(409, "다른 작업이 진행 중입니다. 잠시 후 다시 시도하세요.", "busy")
+            if worker.read("SELECT 1 FROM turns WHERE chat=? AND status IN ('queued','running','cancelling')", chat):
+                raise web.HTTPConflict()
+            if worker.read("SELECT COUNT(*) AS n FROM turns WHERE status='queued'")[0]["n"] >= 10:
+                raise APIError(429, "대기 중인 요청이 너무 많습니다. 잠시 후 다시 시도하세요.", "queue_limit")
+            if worker.read("SELECT COUNT(*) AS n FROM turns WHERE chat=?", chat)[0]["n"] >= MAX_TURNS:
+                raise APIError(429, "이 대화의 최대 메시지 수에 도달했습니다. 새 대화를 시작해 주세요.", "turn_limit")
+            files = attachments_from(payload)
+            prompt = "" if files and payload.get("prompt") == "" else value(payload, "prompt", 50_000)
+            with worker.db:
+                if prompt or files:
+                    worker.db.execute("""UPDATE chats SET title=?, title_auto=1 WHERE id=? AND title_auto=1
+                                         AND NOT EXISTS (SELECT 1 FROM turns WHERE chat=?)""",
+                                      (chat_title(prompt, files), chat, chat))
+                worker.db.execute("""INSERT INTO turns(chat, prompt, status, created_at, files, file_names)
+                                     VALUES (?, ?, 'queued', ?, ?, ?)""",
+                                  (chat, prompt, datetime.now(timezone.utc).isoformat(),
+                                   json.dumps(files, ensure_ascii=False), json.dumps([file["name"] for file in files])))
+            worker.revision += 1
+            worker.wake.set()
+        elif action == "config":
+            key = payload.get("key")
+            if key is not None and key not in CONFIG_IDS:
+                raise web.HTTPBadRequest()
+            selected = value(payload, "value", 120) if key is not None else None
+            if key is None:
+                if not cli_idle() or auxiliary.locked():
+                    return web.json_response({"options": worker.cached_config_options(chat), "deferred": True})
+                async with auxiliary:
+                    if not cli_idle():
+                        return web.json_response({"options": worker.cached_config_options(chat), "deferred": True})
+                    read_auxiliary += 1
+                    try:
+                        options = await worker.configure(chat, None, None)
+                        return web.json_response({"options": options, "deferred": False})
+                    except (ACPError, OSError, TimeoutError, AttributeError, KeyError, TypeError, ValueError) as error:
+                        detail = str(error) if isinstance(error, ACPError) else "CLI 설정을 불러오거나 변경하지 못했습니다."
+                        cached = worker.cached_config_options(chat)
+                        if cached:
+                            return web.json_response({"options": cached, "deferred": False, "warning": detail})
+                        return web.json_response({"error": detail}, status=502)
+                    finally:
+                        read_auxiliary -= 1
+            ensure_idle()
+            async with auxiliary:
+                try:
+                    options = await worker.configure(chat, key, selected)
+                except (ACPError, OSError, TimeoutError, AttributeError, KeyError, TypeError, ValueError) as error:
+                    detail = str(error) if isinstance(error, ACPError) else "CLI 설정을 불러오거나 변경하지 못했습니다."
+                    return web.json_response({"error": detail}, status=502)
+            return web.json_response({"options": options, "deferred": False})
+        elif action == "cancel":
+            worker.write("UPDATE turns SET status='cancelled', files='[]' WHERE chat=? AND status='queued'", chat)
+            if worker.running and worker.running["chat"] == chat:
+                worker.write("UPDATE turns SET status='cancelling' WHERE id=?", worker.running["id"])
+                await worker.cancel()
+        elif action == "permission":
+            permission = worker.permission
+            if not (permission and worker.running and worker.running["chat"] == chat):
+                raise web.HTTPConflict()
+            token, options, future, _ = permission
+            option_id = payload.get("option")
+            if future.done() or payload.get("token") != token or not any(
+                option["id"] == option_id for option in options
+            ):
+                raise web.HTTPConflict()
+            future.set_result(option_id)
+        else:
+            raise web.HTTPNotFound()
+        return web.json_response({"ok": True})
+
+    async def auth(request):
+        nonlocal quota_cache, quota_cached_at, read_auxiliary
+        if not login:
+            raise web.HTTPNotFound()
+        action = request.match_info["action"]
+        payload = await body(request)
+        if action == "start":
+            ensure_idle()
+            quota_cache = None
+            quota_cached_at = 0.0
+            save_quota_cache(worker, None)
+            save_account_cache(worker, None)
+            clear_config_caches(worker)
+            return web.json_response({"token": login.start(request[HA_USER])})
+        if action == "account":
+            if not cli_idle() or auxiliary.locked():
+                cached = load_account_cache(worker)
+                if cached is not None:
+                    return web.json_response({**cached, "deferred": True})
+                return web.json_response({"signed_in": None, "tier": "", "checked": None, "deferred": True})
+            async with auxiliary:
+                if not cli_idle():
+                    cached = load_account_cache(worker)
+                    if cached is not None:
+                        return web.json_response({**cached, "deferred": True})
+                    return web.json_response({"signed_in": None, "tier": "", "checked": None, "deferred": True})
+                read_auxiliary += 1
+                try:
+                    account = await worker.account(logout=False)
+                    saved = {
+                        "signed_in": bool(account.get("signed_in")),
+                        "tier": str(account.get("tier", ""))[:80],
+                        "checked": datetime.now(timezone.utc).isoformat(),
+                    }
+                    save_account_cache(worker, saved)
+                    return web.json_response({**saved, "deferred": False})
+                except (ACPError, OSError, TimeoutError, AttributeError, TypeError, ValueError) as error:
+                    detail = str(error) if isinstance(error, ACPError) else "Google 계정 상태를 확인하지 못했습니다."
+                    cached = load_account_cache(worker)
+                    if cached is not None:
+                        return web.json_response({**cached, "deferred": False, "warning": detail})
+                    return web.json_response({"error": detail}, status=502)
+                finally:
+                    read_auxiliary -= 1
+        if action == "logout":
+            ensure_idle()
+            async with auxiliary:
+                try:
+                    await worker.account(logout=True)
+                except (ACPError, OSError, TimeoutError, AttributeError, TypeError, ValueError) as error:
+                    detail = str(error) if isinstance(error, ACPError) else "Google 계정 상태를 확인하지 못했습니다."
+                    return web.json_response({"error": detail}, status=502)
+                quota_cache = None
+                quota_cached_at = 0.0
+                save_quota_cache(worker, None)
+                clear_config_caches(worker)
+                saved = {"signed_in": False, "tier": "", "checked": datetime.now(timezone.utc).isoformat()}
+                save_account_cache(worker, saved)
+            return web.json_response({**saved, "deferred": False})
+        token = payload.get("token")
+        if not login.matches(request[HA_USER], token):
+            raise web.HTTPNotFound()
+        if action == "code":
+            if not login.submit(payload.get("code")):
+                raise web.HTTPBadRequest()
+        elif action == "cancel":
+            await login.close()
+        elif action != "status":
+            raise web.HTTPNotFound()
+        return web.json_response({"status": login.status, "url": login.url},
+                                 headers={"Cache-Control": "no-store"})
+
+    async def usage(request):
+        nonlocal quota_cache, quota_cached_at, read_auxiliary
+        if not quota_command:
+            raise web.HTTPNotFound()
+        payload = await body(request)
+        force = payload.get("force") is True
+        clock = asyncio.get_running_loop().time
+        now = clock()
+        stale = (
+            quota_cache is None
+            or quota_cached_at <= 0
+            or now - quota_cached_at >= 30
+            or worker.last_turn_finished_at > quota_cached_at
+            or (force and now - quota_cached_at >= 5)
+        )
+        if not stale:
+            return web.json_response({**quota_cache, "deferred": False})
+        if not cli_idle() or auxiliary.locked():
+            if quota_cache is not None:
+                return web.json_response({**quota_cache, "deferred": True})
+            return web.json_response({"groups": [], "checked": None, "deferred": True})
+        async with auxiliary:
+            if not cli_idle():
+                if quota_cache is not None:
+                    return web.json_response({**quota_cache, "deferred": True})
+                return web.json_response({"groups": [], "checked": None, "deferred": True})
+            read_auxiliary += 1
+            try:
+                code, data = await worker.command_result(quota_command)
+                groups = quota_groups(data)
+                if code != 0:
+                    raise ACPError("CLI에서 사용 한도를 확인하지 못했습니다.")
+                quota_cache = {"groups": groups, "checked": datetime.now(timezone.utc).isoformat()}
+                save_quota_cache(worker, quota_cache)
+                quota_cached_at = clock()
+                return web.json_response({**quota_cache, "deferred": False})
+            except (ACPError, OSError, TimeoutError, AttributeError, TypeError, ValueError) as error:
+                detail = str(error) if isinstance(error, ACPError) else "CLI 사용 한도를 새로고침하지 못했습니다."
+                if quota_cache is not None:
+                    return web.json_response({**quota_cache, "deferred": False, "warning": detail})
+                return web.json_response({"error": detail}, status=502)
+            finally:
+                read_auxiliary -= 1
+
+    async def instructions(request):
+        if request.method == "POST":
+            payload = await body(request)
+            rules = DEFAULT_INSTRUCTIONS if payload.get("reset") is True else value(payload, "text", 8000)
+            worker.write("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('instructions',?)", rules + "\n")
+        return web.json_response({"text": worker.instructions()})
+
+    generation = secrets.token_hex(8)
+
+    async def chat_state(request):
+        chat = request.match_info["chat"]
+        if not worker.read("SELECT 1 FROM chats WHERE id=?", chat):
+            raise web.HTTPNotFound()
+        cursor = f"{generation}-{worker.revision}"
+        if request.query.get("cursor") == cursor:
+            return web.Response(status=204)
+        return web.json_response({"cursor": cursor, "state": worker.snapshot(chat)})
+
+    app = web.Application(middlewares=[ingress], client_max_size=MAX_UPLOAD_BODY)
+    if supervisor_token:
+        worker.notification_services = ["persistent_notification.create"]
+        worker.mcp_servers = [{
+            "name": "ha-native", "command": "/usr/local/bin/python",
+            "args": ["/opt/antigravity/connections.py", "native-mcp"], "env": [],
+        }]
+        app.cleanup_ctx.append(native_broker(supervisor_token, worker))
+    app.cleanup_ctx.append(lifecycle)
+    app.on_startup.append(bridge.start)
+    app.on_response_prepare.append(security_headers)
+    app.router.add_get("/", index)
+    app.router.add_static("/assets", ROOT / "web" / "assets")
+    app.router.add_get("/api/chats", chats)
+    app.router.add_post("/api/chats", create)
+    app.router.add_get("/api/chats/{chat}/state", chat_state)
+    app.router.add_post("/api/chats/{chat}/{action}", chat_action)
+    app.router.add_post("/api/auth/{action}", auth)
+    app.router.add_post("/api/usage", usage)
+    app.router.add_get("/api/instructions", instructions)
+    app.router.add_post("/api/instructions", instructions)
+    app.router.add_get("/api/version", cli_version)
+    app.router.add_get("/api/cli-update", cli_update)
+    app.router.add_post("/api/cli-update", cli_update)
+    return app
+
+
+if __name__ == "__main__":
+    import logging
+
+    logging.getLogger("connections").setLevel(logging.INFO)
+    logging.getLogger("connections").addHandler(logging.StreamHandler())
+    data = Path("/data")
+    home = str(data / "agent")
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": home, "LANG": "C.UTF-8"}
+    launcher = ("/usr/bin/setpriv", "--no-new-privs", "/usr/local/bin/agy")
+    command = (*launcher, "acp", "--disable-telemetry",
+               "--gemini-dir", str(Path(home) / ".gemini"))
+    web.run_app(create_app(data, (*command, "--sandbox"), agent_env=env, agent_uid=10001,
+                           login_command=(*command, "--login"),
+                           supervisor_token=os.environ.get("SUPERVISOR_TOKEN"),
+                           enable_cli_updates=True,
+                           quota_command=(*launcher, "--sandbox", "-p", "/usage", "--output-format",
+                                          "json", "--print-timeout", "12s")),
+                port=9124, access_log=None)

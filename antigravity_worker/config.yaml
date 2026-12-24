@@ -1,0 +1,32 @@
+name: Antigravity for HA
+description: Unofficial Google Antigravity CLI assistant for Home Assistant
+version: "0.2.14"
+slug: antigravity_worker
+url: https://github.com/mokiengineer/home-assistant-antigravity
+arch:
+  - amd64
+startup: services
+boot: manual
+ingress: true
+ingress_port: 9124
+panel_title: Antigravity for HA
+panel_icon: mdi:creation
+panel_admin: true
+init: true
+homeassistant_api: true
+map:
+  - type: homeassistant_config
+    path: /config
+    read_only: false
+backup_exclude:
+  - agent/.ssh
+options:
+  ssh_host: ""
+  ssh_port: 22
+  ssh_user: root
+  ssh_host_key: ""
+schema:
+  ssh_host: str
+  ssh_port: port
+  ssh_user: str
+  ssh_host_key: str

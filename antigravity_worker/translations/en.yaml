@@ -1,0 +1,13 @@
+configuration:
+  ssh_host:
+    name: SSH host
+    description: SSH server hostname or address for remote terminal access. Leave empty to disable SSH setup.
+  ssh_port:
+    name: SSH port
+    description: Port number for the SSH server. Defaults to 22.
+  ssh_user:
+    name: SSH user
+    description: Username for the SSH connection. Defaults to root.
+  ssh_host_key:
+    name: SSH host key (Ed25519)
+    description: Verified Ed25519 public host key of the SSH server. Required with host, port, and user to enable SSH.
