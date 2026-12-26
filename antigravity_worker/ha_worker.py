@@ -1,9 +1,12 @@
 """Local HA task bridge, pre-turn configuration snapshots and checks."""
 import asyncio
+from datetime import datetime, timezone
+import difflib
 import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import secrets
 import sys
@@ -19,6 +22,85 @@ ROOT = Path("/config")
 BACKUPS = Path("/data/app/ha-backups")
 SKIP = {".git", "__pycache__", "deps", "node_modules", ".venv",
         "backups", "tts", "media", "www", "logs"}
+TRACKED_SUFFIXES = {".yaml", ".yml", ".json", ".py"}
+SECRET_NAMES = {"secrets.yaml", "secrets.yml"}
+MAX_FILE_BYTES = 32 * 1024 * 1024
+MAX_DIFF_FILES = 30
+MAX_FILE_DIFF_CHARS = 16_000
+MAX_TOTAL_DIFF_CHARS = 120_000
+O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def is_tracked_relpath(key):
+    if not isinstance(key, str) or not key or "\\" in key or key.startswith("/"):
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in key):
+        return False
+    if key != posixpath.normpath(key):
+        return False
+    parts = key.split("/")
+    if any(not part or part in (".", "..") or part in SKIP for part in parts):
+        return False
+    if parts[0] == ".storage":
+        return len(parts) == 2 and (parts[1] == "lovelace" or parts[1].startswith("lovelace."))
+    if any(part.startswith(".") for part in parts):
+        return False
+    name = parts[-1]
+    if name.lower() in SECRET_NAMES:
+        return False
+    return Path(name).suffix.lower() in TRACKED_SUFFIXES
+
+
+def _check_no_symlinks(root, relpath):
+    if root.is_symlink():
+        raise OSError("Configuration root must not be a symlink")
+    current = root
+    for part in relpath.split("/"):
+        current = current / part
+        if current.is_symlink():
+            raise OSError("Refusing to traverse symlink in configuration path")
+    return current
+
+
+def _safe_read_file(path):
+    if path.is_symlink() or not path.is_file():
+        raise OSError("Configuration path is not a regular file")
+    if path.stat().st_size > MAX_FILE_BYTES:
+        raise OSError("Configuration file too large for backup")
+    with os.fdopen(os.open(path, os.O_RDONLY | O_NOFOLLOW), "rb") as file:
+        return file.read()
+
+
+def _atomic_write_file(target, data):
+    parent = target.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    mode = 0o644
+    uid = gid = None
+    if target.exists():
+        if target.is_symlink() or not target.is_file():
+            raise OSError("Restore target is not a regular file")
+        stat = target.stat()
+        mode = stat.st_mode & 0o777
+        if os.name == "posix":
+            uid, gid = stat.st_uid, stat.st_gid
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=parent, delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(data)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.chmod(tmp_path, mode)
+        if uid is not None and gid is not None and hasattr(os, "chown"):
+            try:
+                os.chown(tmp_path, uid, gid)
+            except OSError:
+                pass
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def inventory(archive=None):
@@ -38,15 +120,12 @@ def inventory(archive=None):
             if base == ROOT / ".storage":
                 if name != "lovelace" and not name.startswith("lovelace."):
                     continue
-            elif path.suffix.lower() not in {".yaml", ".yml", ".json", ".py"}:
+            elif path.suffix.lower() not in TRACKED_SUFFIXES:
                 continue
-            if name.lower() in {"secrets.yaml", "secrets.yml"} or name.startswith(".") or path.is_symlink() or not path.is_file():
+            if name.lower() in SECRET_NAMES or name.startswith(".") or path.is_symlink() or not path.is_file():
                 continue
             key = path.relative_to(ROOT).as_posix()
-            if path.stat().st_size > 32 * 1024 * 1024:
-                raise OSError("Configuration file too large for backup")
-            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
-                data = file.read()
+            data = _safe_read_file(path)
             result[key] = hashlib.sha256(data).digest()
             if archive is not None:
                 archive.writestr(key, data)
@@ -56,31 +135,115 @@ def inventory(archive=None):
 def snapshot(turn):
     BACKUPS.mkdir(mode=0o700, exist_ok=True)
     target = BACKUPS / f"turn-{turn:012d}.zip"
-    with tempfile.NamedTemporaryFile(dir=BACKUPS, delete=False) as tmp:
-        try:
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=BACKUPS, delete=False) as tmp:
+            tmp_path = Path(tmp.name)
             with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as archive:
                 before = inventory(archive)
             tmp.flush()
             os.fsync(tmp.fileno())
-            os.replace(tmp.name, target)
-        finally:
-            Path(tmp.name).unlink(missing_ok=True)
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
     return before, target
 
 
-async def finish(snapshot_data, token):
-    before, path = snapshot_data
-    after = await asyncio.to_thread(inventory)
-    changed = [k for k in before.keys() | after.keys() if before.get(k) != after.get(k)]
-    if not changed:
-        path.unlink(missing_ok=True)
-        return "", False
-    for old in sorted(BACKUPS.glob("turn-*.zip"))[:-20]:
-        old.unlink(missing_ok=True)
-    note = f"변경 {len(changed)}개 / 백업 {path.name}"
-    if not any(k.lower().endswith((".yaml", ".yml")) for k in changed):
-        return note, False
-    result = "unavailable"
+def build_diff(backup_path, before, after, changed):
+    files = []
+    total_chars = 0
+    truncated_any = len(changed) > MAX_DIFF_FILES
+    with zipfile.ZipFile(backup_path, "r") as archive:
+        archive_names = set(archive.namelist())
+        for key in sorted(changed)[:MAX_DIFF_FILES]:
+            if not is_tracked_relpath(key):
+                continue
+            in_before = key in before
+            in_after = key in after
+            status = "added" if not in_before else ("deleted" if not in_after else "modified")
+            old_bytes = b""
+            new_bytes = b""
+            try:
+                if in_before and key in archive_names:
+                    info = archive.getinfo(key)
+                    if info.file_size <= MAX_FILE_BYTES:
+                        old_bytes = archive.read(key)
+                if in_after:
+                    target = _check_no_symlinks(ROOT, key)
+                    new_bytes = _safe_read_file(target)
+            except (OSError, KeyError, zipfile.BadZipFile):
+                files.append({
+                    "path": key,
+                    "status": status,
+                    "added": 0,
+                    "removed": 0,
+                    "binary": False,
+                    "truncated": True,
+                    "diff": "",
+                })
+                truncated_any = True
+                continue
+            if b"\x00" in old_bytes or b"\x00" in new_bytes:
+                files.append({
+                    "path": key,
+                    "status": status,
+                    "added": 0,
+                    "removed": 0,
+                    "binary": True,
+                    "truncated": False,
+                    "diff": "",
+                })
+                continue
+            old_lines = old_bytes.decode("utf-8", errors="replace").splitlines()
+            new_lines = new_bytes.decode("utf-8", errors="replace").splitlines()
+            raw_lines = list(difflib.unified_diff(
+                old_lines, new_lines, fromfile=f"a/{key}", tofile=f"b/{key}", n=3, lineterm="",
+            ))
+            body_lines = raw_lines[2:] if len(raw_lines) >= 2 else raw_lines
+            added = sum(1 for line in body_lines if line.startswith("+"))
+            removed = sum(1 for line in body_lines if line.startswith("-"))
+            remaining = MAX_TOTAL_DIFF_CHARS - total_chars
+            file_truncated = False
+            if remaining <= 0:
+                diff_text = ""
+                file_truncated = bool(body_lines)
+            else:
+                limit = min(MAX_FILE_DIFF_CHARS, remaining)
+                out_lines = []
+                used = 0
+                for line in body_lines:
+                    step = len(line) + (1 if out_lines else 0)
+                    if used + step > limit:
+                        file_truncated = True
+                        break
+                    out_lines.append(line)
+                    used += step
+                diff_text = "\n".join(out_lines)
+                total_chars += len(diff_text)
+            if file_truncated:
+                truncated_any = True
+            files.append({
+                "path": key,
+                "status": status,
+                "added": added,
+                "removed": removed,
+                "binary": False,
+                "truncated": file_truncated,
+                "diff": diff_text,
+            })
+    return {
+        "backup": backup_path.name,
+        "total": len(changed),
+        "truncated": truncated_any,
+        "files": files,
+    }
+
+
+async def check_ha_config(token):
+    if not token:
+        return "unavailable"
     try:
         async with ClientSession(timeout=ClientTimeout(total=90), trust_env=False) as client:
             async with client.post("http://supervisor/core/api/config/core/check_config",
@@ -88,10 +251,108 @@ async def finish(snapshot_data, token):
                                    json={}, allow_redirects=False) as reply:
                 if reply.status == 200:
                     result = (await reply.json()).get("result")
+                    if result in ("valid", "invalid"):
+                        return result
     except Exception:
         pass
+    return "unavailable"
+
+
+def _write_safety_snapshot():
+    BACKUPS.mkdir(mode=0o700, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    target = BACKUPS / f"restore-{stamp}.zip"
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=BACKUPS, delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as archive:
+                current = inventory(archive)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+    for old in sorted(BACKUPS.glob("restore-*.zip"))[:-10]:
+        old.unlink(missing_ok=True)
+    return current, target
+
+
+def restore_backup(turn_id):
+    if type(turn_id) is not int or turn_id <= 0:
+        raise ValueError("Invalid turn id")
+    backup_path = BACKUPS / f"turn-{turn_id:012d}.zip"
+    if backup_path.is_symlink() or not backup_path.is_file():
+        raise FileNotFoundError("Backup archive not found")
+    # Validate every archive entry before mutating /config.
+    archive_files = {}
+    with zipfile.ZipFile(backup_path, "r") as archive:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            key = info.filename
+            if not is_tracked_relpath(key):
+                raise ValueError("Backup contains disallowed path")
+            if info.file_size > MAX_FILE_BYTES:
+                raise ValueError("Backup entry exceeds size limit")
+            archive_files[key] = archive.read(key)
+    current, safety_path = _write_safety_snapshot()
+    restored = 0
+    removed = 0
+    yaml_touched = False
+    for key, data in sorted(archive_files.items()):
+        digest = hashlib.sha256(data).digest()
+        if current.get(key) == digest:
+            continue
+        target = _check_no_symlinks(ROOT, key)
+        _atomic_write_file(target, data)
+        restored += 1
+        if key.lower().endswith((".yaml", ".yml")):
+            yaml_touched = True
+    for key in sorted(current.keys() - archive_files.keys()):
+        if not is_tracked_relpath(key):
+            continue
+        target = _check_no_symlinks(ROOT, key)
+        if target.is_file() and not target.is_symlink():
+            target.unlink()
+            removed += 1
+            if key.lower().endswith((".yaml", ".yml")):
+                yaml_touched = True
+    return {
+        "backup": backup_path.name,
+        "safety_backup": safety_path.name,
+        "restored": restored,
+        "removed": removed,
+        "yaml_touched": yaml_touched,
+        "restored_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+async def restore(turn_id, token):
+    result = await asyncio.to_thread(restore_backup, turn_id)
+    yaml_touched = result.pop("yaml_touched", False)
+    result["check"] = await check_ha_config(token) if yaml_touched else "skipped"
+    return result
+
+
+async def finish(snapshot_data, token):
+    before, path = snapshot_data
+    after = await asyncio.to_thread(inventory)
+    changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+    if not changed:
+        path.unlink(missing_ok=True)
+        return "", False, None
+    diff_data = await asyncio.to_thread(build_diff, path, before, after, changed)
+    for old in sorted(BACKUPS.glob("turn-*.zip"))[:-20]:
+        old.unlink(missing_ok=True)
+    note = f"변경 {len(changed)}개 / 백업 {path.name}"
+    if not any(k.lower().endswith((".yaml", ".yml")) for k in changed):
+        return note, False, diff_data
+    result = await check_ha_config(token)
     verdict = {"valid": "통과", "invalid": "실패"}.get(result, "확인 불가")
-    return note + " / HA 설정 검사 " + verdict, result != "valid"
+    return note + " / HA 설정 검사 " + verdict, result != "valid", diff_data
 
 
 class Bridge:

@@ -1,3 +1,8 @@
+# 0.2.18
+
+- Added a collapsible per-turn **Changes (Diff)** viewer showing added, modified, and deleted `/config` files with colorized unified diff output (excluding `secrets.yaml` and non-lovelace `.storage/` files).
+- Added one-click **Restore pre-turn backup** (`POST /api/chats/{chat}/restore`) inside the diff viewer: validates every backup entry against tracked paths, saves a safety snapshot (`restore-*.zip`) before modifying `/config`, restores/removes changed tracked files atomically, and re-runs `check_config` when YAML files change.
+
 # 0.2.17
 
 - Added a built-in fail-closed `PreToolUse` file protection hook (`ha_file_guard.py`, registered automatically as `ha-file-guard` in `/data/agent/.gemini/config/hooks.json`) to block writes/deletes/mutations on critical HA and app paths (`.storage/`, `.cloud/`, `.HA_VERSION`, `.ha_run.lock`, `.uuid`, `home-assistant_v2.db*`, `secrets.yaml`/`.yml`, `hooks.json`, `/data/app`, `/opt/antigravity`) and prevent deleting or wiping core YAML files or root config directories.

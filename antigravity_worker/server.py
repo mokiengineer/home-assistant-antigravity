@@ -14,6 +14,7 @@ import sqlite3
 import tempfile
 from urllib.parse import quote
 import uuid
+import zipfile
 
 from aiohttp import web
 
@@ -34,7 +35,7 @@ from login import Login
 
 
 ROOT = Path(__file__).parent
-VERSION = "0.2.17"
+VERSION = "0.2.18"
 DEFAULT_CHAT_TITLES = ("새 대화", "New chat")
 NOTIFICATION_MODES = ("all", "errors", "off")
 DEFAULT_NOTIFICATION_MODE = "errors"
@@ -355,6 +356,7 @@ class Worker:
             ("file_names", "TEXT NOT NULL DEFAULT '[]'"),
             ("activity", "TEXT NOT NULL DEFAULT '[]'"),
             ("summary", "TEXT NOT NULL DEFAULT ''"),
+            ("diff", "TEXT NOT NULL DEFAULT ''"),
         ):
             if column not in columns:
                 self.db.execute(f"ALTER TABLE turns ADD COLUMN {column} {spec}")
@@ -593,11 +595,25 @@ class Worker:
 
     def snapshot(self, chat):
         turns = [dict(row) for row in self.read(
-            "SELECT id, prompt, reply, status, detail, file_names, created_at, activity FROM turns WHERE chat=? ORDER BY id", chat
+            "SELECT id, prompt, reply, status, detail, file_names, created_at, activity, diff FROM turns WHERE chat=? ORDER BY id", chat
         )]
         for turn in turns:
             turn["attachments"] = json.loads(turn.pop("file_names"))
             turn["activity"] = json.loads(turn["activity"])
+            raw_diff = turn.pop("diff", "")
+            if raw_diff:
+                try:
+                    parsed = json.loads(raw_diff)
+                except (TypeError, ValueError):
+                    parsed = None
+                if isinstance(parsed, dict):
+                    backup_name = parsed.get("backup", "")
+                    if isinstance(backup_name, str) and re.fullmatch(r"turn-\d{12}\.zip", backup_name):
+                        backup_path = ha_worker.BACKUPS / backup_name
+                        parsed["backup_available"] = not backup_path.is_symlink() and backup_path.is_file()
+                    else:
+                        parsed["backup_available"] = False
+                    turn["changes"] = parsed
         saved_settings = self.settings(chat)
         model_name = saved_settings.get("model_name") if isinstance(saved_settings.get("model_name"), str) else ""
         if not model_name:
@@ -768,6 +784,7 @@ class Worker:
         self.write("UPDATE turns SET status='running' WHERE id=?", turn["id"])
         status, detail = "failed", ""
         backup = None
+        turn_diff = ""
         try:
             try:
                 backup = await asyncio.to_thread(ha_worker.snapshot, turn["id"])
@@ -807,7 +824,9 @@ class Worker:
                 if backup:
                     self.announce("설정 변경 여부와 검사 결과를 확인하고 있습니다.")
                     try:
-                        note, failed = await ha_worker.finish(backup, self.ha_token)
+                        note, failed, diff_data = await ha_worker.finish(backup, self.ha_token)
+                        if diff_data:
+                            turn_diff = json.dumps(diff_data, ensure_ascii=False)
                     except Exception:
                         note, failed = "설정 변경 확인 실패 / 백업 보존", True
                     if failed and status == "completed":
@@ -835,13 +854,13 @@ class Worker:
                 with self.db:
                     if final_reply is not None:
                         self.db.execute(
-                            "UPDATE turns SET reply=?, summary=?, status=?, detail=?, files='[]' WHERE id=?",
-                            (final_reply, final_summary, final_status, detail, turn["id"]),
+                            "UPDATE turns SET reply=?, summary=?, status=?, detail=?, diff=?, files='[]' WHERE id=?",
+                            (final_reply, final_summary, final_status, detail, turn_diff, turn["id"]),
                         )
                     else:
                         self.db.execute(
-                            "UPDATE turns SET summary=?, status=?, detail=?, files='[]' WHERE id=?",
-                            (final_summary, final_status, detail, turn["id"]),
+                            "UPDATE turns SET summary=?, status=?, detail=?, diff=?, files='[]' WHERE id=?",
+                            (final_summary, final_status, detail, turn_diff, turn["id"]),
                         )
                     if final_title:
                         self.db.execute(
@@ -1583,6 +1602,36 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
             if worker.running and worker.running["chat"] == chat:
                 worker.write("UPDATE turns SET status='cancelling' WHERE id=?", worker.running["id"])
                 await worker.cancel()
+        elif action == "restore":
+            turn_id = payload.get("turn_id")
+            if type(turn_id) is not int or turn_id <= 0:
+                raise web.HTTPBadRequest()
+            rows = worker.read("SELECT id, diff FROM turns WHERE id=? AND chat=?", turn_id, chat)
+            if not rows:
+                raise web.HTTPNotFound()
+            raw_diff = rows[0]["diff"]
+            try:
+                diff_data = json.loads(raw_diff) if raw_diff else None
+            except (TypeError, ValueError):
+                diff_data = None
+            expected_backup = f"turn-{turn_id:012d}.zip"
+            if not isinstance(diff_data, dict) or diff_data.get("backup") != expected_backup:
+                raise APIError(400, "복원할 변경 백업이 없습니다.", "restore_unavailable")
+            ensure_idle()
+            async with auxiliary:
+                backup_path = ha_worker.BACKUPS / expected_backup
+                if backup_path.is_symlink() or not backup_path.is_file():
+                    raise APIError(404, "보관 기간이 지나 백업 파일을 찾을 수 없습니다.", "backup_missing")
+                try:
+                    result = await ha_worker.restore(turn_id, worker.ha_token)
+                except FileNotFoundError:
+                    raise APIError(404, "보관 기간이 지나 백업 파일을 찾을 수 없습니다.", "backup_missing") from None
+                except (OSError, ValueError, zipfile.BadZipFile):
+                    raise APIError(500, "백업 복원에 실패했습니다. 앱 로그를 확인하세요.", "restore_failed") from None
+                diff_data["restored_at"] = result["restored_at"]
+                diff_data["restore_check"] = result["check"]
+                worker.write("UPDATE turns SET diff=? WHERE id=?", json.dumps(diff_data, ensure_ascii=False), turn_id)
+            return web.json_response({"ok": True, **result})
         elif action == "permission":
             permission = worker.permission
             if not (permission and worker.running and worker.running["chat"] == chat):

@@ -88,6 +88,9 @@ let lastInstructionsAction = "";
 let lastNotificationMode = "errors";
 let lastNotificationsAction = "";
 const openActivity = new Set();
+const openDiffs = new Set();
+const restoreResults = new Map();
+let restoringTurn = null;
 const settingKeys = ["model", "thought_level", "mode"];
 const orchestratorKeys = [
   "orchestrator_planner_model",
@@ -240,6 +243,158 @@ function activityFor(turn) {
   return details;
 }
 
+function checkLabel(verdict) {
+  const keys = {
+    valid: "diff.checkValid",
+    invalid: "diff.checkInvalid",
+    unavailable: "diff.checkUnavailable",
+    skipped: "diff.checkSkipped",
+  };
+  return Object.hasOwn(keys, verdict) ? t(keys[verdict]) : t("diff.checkUnavailable");
+}
+
+function diffFor(turn) {
+  const changes = turn.changes;
+  const files = Array.isArray(changes?.files) ? changes.files : [];
+  const totalAdded = files.reduce((sum, f) => sum + (f.added || 0), 0);
+  const totalRemoved = files.reduce((sum, f) => sum + (f.removed || 0), 0);
+  const details = document.createElement("details");
+  details.className = "turn-diff";
+  details.open = openDiffs.has(turn.id);
+  details.ontoggle = () => {
+    if (!details.isConnected) return;
+    if (details.open) openDiffs.add(turn.id);
+    else openDiffs.delete(turn.id);
+  };
+  const summary = document.createElement("summary");
+  summary.textContent = t("diff.summary", {
+    count: changes.total || files.length,
+    added: totalAdded,
+    removed: totalRemoved,
+  });
+  const body = document.createElement("div");
+  body.className = "diff-body";
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "diff-toolbar";
+  const meta = document.createElement("span");
+  meta.className = "diff-meta";
+  const metaParts = [];
+  if (changes.backup) metaParts.push(changes.backup);
+  if (changes.restored_at) {
+    metaParts.push(t("diff.restoredAt", { time: new Date(changes.restored_at).toLocaleString(getLocale()) }));
+  }
+  if (!changes.backup_available) metaParts.push(t("diff.backupExpired"));
+  meta.textContent = metaParts.join(" / ");
+  toolbar.append(meta);
+
+  if (changes.backup_available) {
+    const restoreBtn = document.createElement("button");
+    restoreBtn.type = "button";
+    restoreBtn.className = "diff-restore-btn";
+    restoreBtn.textContent = restoringTurn === turn.id ? t("diff.restoring") : t("diff.restore");
+    restoreBtn.disabled = chatBusy || workerBusy || restoringTurn !== null;
+    restoreBtn.onclick = async () => {
+      if (!window.confirm(t("diff.restoreConfirm", { backup: changes.backup }))) return;
+      const chat = activeChat;
+      restoringTurn = turn.id;
+      restoreResults.delete(turn.id);
+      if (lastState) render(lastState);
+      try {
+        const result = await action(chat, "restore", { turn_id: turn.id });
+        restoreResults.set(turn.id, { ok: true, result });
+      } catch (error) {
+        restoreResults.set(turn.id, { ok: false, message: error.message });
+      } finally {
+        restoringTurn = null;
+        if (lastState) render(lastState);
+      }
+    };
+    toolbar.append(restoreBtn);
+  }
+  body.append(toolbar);
+
+  const feedback = restoreResults.get(turn.id);
+  if (feedback) {
+    const statusBar = document.createElement("div");
+    statusBar.className = feedback.ok ? "diff-restore-status" : "diff-restore-status error";
+    statusBar.textContent = feedback.ok
+      ? t("diff.restoreDone", {
+          restored: feedback.result.restored,
+          removed: feedback.result.removed,
+          check: checkLabel(feedback.result.check),
+        })
+      : feedback.message;
+    body.append(statusBar);
+  }
+
+  const statusLabels = {
+    added: t("diff.statusAdded"),
+    modified: t("diff.statusModified"),
+    deleted: t("diff.statusDeleted"),
+  };
+  for (const file of files) {
+    const card = document.createElement("div");
+    card.className = "diff-file";
+    const head = document.createElement("div");
+    head.className = "diff-file-head";
+    const badge = document.createElement("span");
+    const fileStatus = Object.hasOwn(statusLabels, file.status) ? file.status : "modified";
+    badge.className = `diff-badge ${fileStatus}`;
+    badge.textContent = statusLabels[fileStatus];
+    const pathEl = document.createElement("span");
+    pathEl.className = "diff-path";
+    pathEl.textContent = file.path;
+    const stats = document.createElement("span");
+    stats.className = "diff-stats";
+    const addSpan = document.createElement("span");
+    addSpan.className = "add";
+    addSpan.textContent = `+${file.added || 0}`;
+    const delSpan = document.createElement("span");
+    delSpan.className = "del";
+    delSpan.textContent = `-${file.removed || 0}`;
+    stats.append(addSpan, delSpan);
+    head.append(badge, pathEl, stats);
+    card.append(head);
+
+    if (file.binary) {
+      const note = document.createElement("p");
+      note.className = "diff-note";
+      note.textContent = t("diff.binary");
+      card.append(note);
+    } else if (file.diff) {
+      const pre = document.createElement("pre");
+      pre.className = "diff-code";
+      for (const line of file.diff.split("\n")) {
+        const span = document.createElement("span");
+        const kind = line.startsWith("@@") ? "diff-hunk"
+          : line.startsWith("+") ? "diff-add"
+          : line.startsWith("-") ? "diff-del"
+          : "diff-ctx";
+        span.className = `diff-line ${kind}`;
+        span.textContent = line || " ";
+        pre.append(span);
+      }
+      card.append(pre);
+    }
+    if (file.truncated) {
+      const note = document.createElement("p");
+      note.className = "diff-note";
+      note.textContent = t("diff.truncated");
+      card.append(note);
+    }
+    body.append(card);
+  }
+  if (changes.total > files.length) {
+    const note = document.createElement("p");
+    note.className = "diff-note";
+    note.textContent = t("diff.filesTruncated", { shown: files.length, total: changes.total });
+    body.append(note);
+  }
+  details.append(summary, body);
+  return details;
+}
+
 function renderEmptyChat() {
   const empty = document.createElement("p");
   empty.className = "empty-state";
@@ -305,6 +460,7 @@ function render(state) {
         copy.onclick = report(() => copyWithFeedback(copy, turn.reply));
         item.append(reply, copy);
       }
+      if (turn.changes?.files?.length) item.append(diffFor(turn));
       item.append(status);
       return item;
     }));
