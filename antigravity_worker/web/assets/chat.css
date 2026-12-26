@@ -112,6 +112,9 @@ summary{cursor:pointer}
 #settings-fields>*{min-width:0}
 #settings-fields label{display:grid;gap:.2rem;font-size:.84rem;color:var(--muted)}
 #settings-fields select{display:block;width:100%;color:var(--text)}
+#orchestrator-fields{display:grid;gap:.5rem;padding:.55rem 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.settings-section-title{margin:0;font-size:.78rem;font-weight:600;color:var(--muted)}
+#orchestrator-note{display:block;font-size:.78rem;color:var(--muted);line-height:1.4}
 #settings-status,#approval-note{display:block;font-size:.8rem;color:var(--muted);line-height:1.4;margin:.35rem 0}
 #settings-status:empty,#usage-status:empty,#instructions-status:empty,#notifications-status:empty,#cli-status:empty{display:none}
 #usage{border:1px solid var(--border);border-radius:.75rem;background:var(--surface);padding:.5rem .65rem;font-size:.78rem}

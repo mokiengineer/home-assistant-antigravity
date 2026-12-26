@@ -1,3 +1,7 @@
+# 0.2.16
+
+- Added **Orchestrator** Planner and Executor model and reasoning effort selectors under **Chat settings**, synced safely to `/data/agent/.gemini/antigravity-cli/settings.json` (`orchestrator.planner` / `orchestrator.executor`) because `agy acp` omits `thought_level` when Orchestrator is selected.
+
 # 0.2.15
 
 - Added a **Notifications** option in **⚙ Settings** (`errors` [default], `all`, `off`) to control Home Assistant persistent notifications for chat tasks without restarting the app. CLI update notifications remain separate.

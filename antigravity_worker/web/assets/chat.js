@@ -89,6 +89,13 @@ let lastNotificationMode = "errors";
 let lastNotificationsAction = "";
 const openActivity = new Set();
 const settingKeys = ["model", "thought_level", "mode"];
+const orchestratorKeys = [
+  "orchestrator_planner_model",
+  "orchestrator_planner_effort",
+  "orchestrator_executor_model",
+  "orchestrator_executor_effort",
+];
+const allSettingKeys = [...settingKeys, ...orchestratorKeys];
 const mobileQuery = window.matchMedia("(max-width: 760px)");
 
 function setDrawer(open) {
@@ -387,10 +394,11 @@ async function load(selected) {
   settingsDeferred = false;
   byId("settings").hidden = !current;
   byId("settings-fields").hidden = true;
+  byId("orchestrator-fields").hidden = true;
   byId("approval-note").hidden = true;
   byId("settings-summary").textContent = t("settings.title");
   byId("settings-status").textContent = "";
-  for (const key of settingKeys) byId(key).replaceChildren();
+  for (const key of allSettingKeys) byId(key).replaceChildren();
   if (lastUsage?.groups?.length && currentModelName()) renderUsage(lastUsage);
   renderChatList();
   clearTimeout(syncTimer);
@@ -519,7 +527,7 @@ function setSettingsDisabled() {
   for (const id of ["send", "delete", "attach"]) {
     byId(id).disabled = sending || settingsPending || chatBusy;
   }
-  for (const id of settingKeys) {
+  for (const id of allSettingKeys) {
     byId(id).disabled = sending || settingsPending || chatBusy || workerBusy || settingsDeferred || byId(id).options?.length === 0;
   }
 }
@@ -546,6 +554,34 @@ function renderSettings(options, deferred, warning) {
       new Option(id === "model" ? name : optionLabels[value] || name, value)));
     select.parentElement.hidden = !choices.length;
     if (option) select.value = option.current;
+  }
+  const orch = options.orchestrator;
+  const orchContainer = byId("orchestrator-fields");
+  if (orch) {
+    orchContainer.hidden = false;
+    for (const id of orchestratorKeys) {
+      const subkey = id.replace(/^orchestrator_/, "");
+      const isEffort = subkey.endsWith("_effort");
+      const field = orch[subkey];
+      const select = byId(id);
+      const choices = field?.choices || [];
+      const defaultLabel = field?.default
+        ? (isEffort ? optionLabels[field.default] || field.default : field.default)
+        : "";
+      select.replaceChildren(...choices.map(({ value, name }) => {
+        if (value === "") {
+          const text = defaultLabel
+            ? t("settings.orchestratorDefaultWith", { value: defaultLabel })
+            : t("settings.orchestratorDefault");
+          return new Option(text, "");
+        }
+        return new Option(isEffort ? optionLabels[value] || name : name, value);
+      }));
+      select.value = field?.current ?? "";
+    }
+  } else {
+    orchContainer.hidden = true;
+    for (const id of orchestratorKeys) byId(id).replaceChildren();
   }
   const model = byId("model").selectedOptions[0]?.text;
   activeModelName = model || activeModelName;
@@ -592,7 +628,7 @@ async function loadSettings(key, value) {
 byId("settings").ontoggle = () => {
   if (byId("settings").open) loadSettings();
 };
-for (const id of settingKeys) {
+for (const id of allSettingKeys) {
   byId(id).onchange = () => loadSettings(id, byId(id).value);
 }
 

@@ -34,7 +34,7 @@ from login import Login
 
 
 ROOT = Path(__file__).parent
-VERSION = "0.2.15"
+VERSION = "0.2.16"
 DEFAULT_CHAT_TITLES = ("새 대화", "New chat")
 NOTIFICATION_MODES = ("all", "errors", "off")
 DEFAULT_NOTIFICATION_MODE = "errors"
@@ -47,7 +47,161 @@ class APIError(Exception):
         self.message = message
         self.code = code
 CONFIG_IDS = ("model", "thought_level", "mode")
+ORCHESTRATOR_CONFIG_IDS = (
+    "orchestrator_planner_model",
+    "orchestrator_planner_effort",
+    "orchestrator_executor_model",
+    "orchestrator_executor_effort",
+)
+ORCHESTRATOR_SETTING_KEYS = (*ORCHESTRATOR_CONFIG_IDS, "orchestrator_planner", "orchestrator_executor")
+EFFORT_LABELS = {
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "xhigh": "XHigh",
+    "max": "Max",
+}
+ORCHESTRATOR_PLANNER_FAMILIES = (
+    ("gemini neon", ("low", "medium", "high", "xhigh")),
+    ("gemini carbon", ("low", "medium", "high")),
+    ("gemini argon", ("low", "medium", "high")),
+    ("claude opus", ("low", "medium", "high", "max")),
+)
+ORCHESTRATOR_EXECUTOR_FAMILIES = (
+    ("gemini helium", ("low", "medium", "high", "xhigh")),
+    ("gemini hydrogen", ("low", "medium", "high", "xhigh")),
+    ("gemini neon", ("low", "medium", "high", "xhigh")),
+    ("claude sonnet", ("low", "medium", "high", "max")),
+)
+ORCHESTRATOR_FAMILY_EFFORTS = {
+    **{prefix: efforts for prefix, efforts in ORCHESTRATOR_PLANNER_FAMILIES},
+    **{prefix: efforts for prefix, efforts in ORCHESTRATOR_EXECUTOR_FAMILIES},
+}
+MODEL_EFFORT_SUFFIX_RE = re.compile(r"\s*\((?:low|medium|high|xhigh|extra|max)\)$", re.IGNORECASE)
+MODEL_THINKING_SUFFIX_RE = re.compile(r"\s*\(thinking\)$", re.IGNORECASE)
 APPROVAL_MODES = {"default", "accept-edits", "auto"}
+
+
+def is_orchestrator_model(model_value, model_name):
+    return (
+        (isinstance(model_value, str) and "orchestrator" in model_value.lower())
+        or (isinstance(model_name, str) and "orchestrator" in model_name.lower())
+    )
+
+
+def clean_model_family(name):
+    if not isinstance(name, str):
+        return ""
+    cleaned = MODEL_EFFORT_SUFFIX_RE.sub("", name.strip())
+    cleaned = MODEL_THINKING_SUFFIX_RE.sub("", cleaned)
+    return " ".join(cleaned.split())
+
+
+def efforts_for_model(family_name):
+    lower = (family_name or "").strip().lower()
+    for prefix, efforts in ORCHESTRATOR_FAMILY_EFFORTS.items():
+        if lower.startswith(prefix):
+            return efforts
+    return ("low", "medium", "high")
+
+
+def default_effort_for_model(family_name):
+    efforts = efforts_for_model(family_name)
+    return "high" if "high" in efforts else efforts[-1]
+
+
+def _pick_role_models(families, role_specs):
+    matched = []
+    seen = set()
+    for prefix, _ in role_specs:
+        for family in families:
+            lower = family.lower()
+            if lower.startswith(prefix) and lower not in seen:
+                matched.append(family)
+                seen.add(lower)
+    return matched if matched else list(families)
+
+
+def build_orchestrator_options(model_option, saved_settings=None):
+    if not isinstance(model_option, dict):
+        return None
+    choices = model_option.get("choices") or []
+    current_value = model_option.get("current")
+    current_name = ""
+    for item in choices:
+        if item.get("value") == current_value and isinstance(item.get("name"), str):
+            current_name = item["name"]
+            break
+    if not is_orchestrator_model(current_value, current_name):
+        return None
+    families = []
+    seen_families = set()
+    for item in choices:
+        raw_value = item.get("value")
+        raw_name = item.get("name")
+        if is_orchestrator_model(raw_value, raw_name):
+            continue
+        family = clean_model_family(raw_name)
+        if not family:
+            continue
+        lower = family.lower()
+        if lower not in seen_families:
+            seen_families.add(lower)
+            families.append(family)
+    if not families:
+        return None
+    planner_models = _pick_role_models(families, ORCHESTRATOR_PLANNER_FAMILIES)
+    executor_models = _pick_role_models(families, ORCHESTRATOR_EXECUTOR_FAMILIES)
+    default_planner = planner_models[0]
+    hint_match = re.search(r"\(([^)]+)\)", current_name)
+    if hint_match:
+        hint = hint_match.group(1).strip().lower()
+        if hint:
+            for candidate in planner_models:
+                if hint in candidate.lower():
+                    default_planner = candidate
+                    break
+    default_executor = executor_models[0]
+    saved = saved_settings if isinstance(saved_settings, dict) else {}
+
+    def resolve_role(model_key, effort_key, allowed_models, default_model):
+        saved_model = saved.get(model_key) if isinstance(saved.get(model_key), str) else ""
+        model_val = saved_model if saved_model in allowed_models else ""
+        effective_model = model_val or default_model
+        allowed_efforts = efforts_for_model(effective_model)
+        default_effort = default_effort_for_model(effective_model)
+        saved_effort = saved.get(effort_key) if isinstance(saved.get(effort_key), str) else ""
+        effort_val = saved_effort if saved_effort in allowed_efforts else ""
+        effective_effort = effort_val or default_effort
+        resolved_label = ""
+        if model_val or effort_val:
+            resolved_label = f"{effective_model} ({EFFORT_LABELS[effective_effort]})"
+        return {
+            "model": {
+                "current": model_val,
+                "default": default_model,
+                "choices": [{"value": "", "name": ""}] + [{"value": m, "name": m} for m in allowed_models],
+            },
+            "effort": {
+                "current": effort_val,
+                "default": default_effort,
+                "choices": [{"value": "", "name": ""}] + [{"value": e, "name": EFFORT_LABELS[e]} for e in allowed_efforts],
+            },
+            "resolved": resolved_label,
+        }
+
+    planner = resolve_role("orchestrator_planner_model", "orchestrator_planner_effort", planner_models, default_planner)
+    executor = resolve_role("orchestrator_executor_model", "orchestrator_executor_effort", executor_models, default_executor)
+    return {
+        "planner_model": planner["model"],
+        "planner_effort": planner["effort"],
+        "executor_model": executor["model"],
+        "executor_effort": executor["effort"],
+        "resolved": {
+            "planner": planner["resolved"],
+            "executor": executor["resolved"],
+        },
+    }
 NATIVE_RULE = ("- HA 작업은 ha-native MCP(공식 Home Assistant MCP 서버)의 도구를 사용한다. "
                "작업 결과가 불명확하면 실행을 반복하지 말고 먼저 상태를 확인한다.")
 OLD_NATIVE_RULES = (
@@ -219,7 +373,73 @@ class Worker:
             return {}
         return {"user": self.agent_uid, "group": self.agent_uid, "extra_groups": (), "umask": 0o077}
 
-    async def start_agent(self, chat):
+    def orchestrator_overrides(self, chat, choices=None):
+        data = self.settings(chat) if choices is None else choices
+        planner = data.get("orchestrator_planner")
+        executor = data.get("orchestrator_executor")
+        return (
+            planner.strip() if isinstance(planner, str) else "",
+            executor.strip() if isinstance(executor, str) else "",
+        )
+
+    def sync_cli_orchestrator_settings(self, planner, executor):
+        agent_dir = self.data / "agent"
+        gemini_dir = agent_dir / ".gemini"
+        settings_dir = gemini_dir / "antigravity-cli"
+        settings_path = settings_dir / "settings.json"
+        for target in (agent_dir, gemini_dir, settings_dir, settings_path):
+            if target.is_symlink():
+                raise ACPError("CLI 설정 파일을 읽을 수 없습니다.")
+        planner = planner.strip() if isinstance(planner, str) else ""
+        executor = executor.strip() if isinstance(executor, str) else ""
+        desired = {}
+        if planner:
+            desired["planner"] = planner
+        if executor:
+            desired["executor"] = executor
+        if not settings_path.exists():
+            if not desired:
+                return
+            data = {}
+        else:
+            if not settings_path.is_file():
+                raise ACPError("CLI 설정 파일을 읽을 수 없습니다.")
+            try:
+                data = json.loads(settings_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, UnicodeError):
+                raise ACPError("CLI 설정 파일을 읽을 수 없습니다.") from None
+            if not isinstance(data, dict):
+                raise ACPError("CLI 설정 파일을 읽을 수 없습니다.")
+        has_existing = "orchestrator" in data
+        if desired:
+            if has_existing and data.get("orchestrator") == desired:
+                return
+            data["orchestrator"] = desired
+        else:
+            if not has_existing:
+                return
+            data.pop("orchestrator", None)
+        for directory in (gemini_dir, settings_dir):
+            directory.mkdir(mode=0o700, exist_ok=True)
+            if self.agent_uid is not None:
+                os.chown(directory, self.agent_uid, self.agent_uid, follow_symlinks=False)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=settings_dir, mode="w", encoding="utf-8", delete=False) as output:
+                temporary = Path(output.name)
+                os.chmod(temporary, 0o600)
+                if self.agent_uid is not None:
+                    os.fchown(output.fileno(), self.agent_uid, self.agent_uid)
+                json.dump(data, output, ensure_ascii=False, indent=2)
+                output.write("\n")
+                output.flush()
+                os.fsync(output.fileno())
+            temporary.replace(settings_path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    async def start_agent(self, chat, *, orchestrator=None):
         cwd = self.data / "workspaces" / chat
         cwd.mkdir(mode=0o700, exist_ok=True)
         if cwd.is_symlink():
@@ -228,6 +448,8 @@ class Worker:
             os.chown(cwd, self.agent_uid, self.agent_uid, follow_symlinks=False)
         if chat != "account-check":
             self.seed_workspace_instructions(cwd)
+            overrides = self.orchestrator_overrides(chat) if orchestrator is None else orchestrator
+            self.sync_cli_orchestrator_settings(*overrides)
         full = chat != "account-check" and self.settings(chat)["mode"] == "full"
         identity = self.identity
         args = self.command
@@ -778,6 +1000,9 @@ class Worker:
             if isinstance(candidate, str) and any(item["value"] == candidate for item in option["choices"]):
                 current = candidate
             merged[key] = {"current": current, "choices": option["choices"]}
+        orch = build_orchestrator_options(merged.get("model"), saved)
+        if orch is not None:
+            merged["orchestrator"] = {k: v for k, v in orch.items() if k != "resolved"}
         return merged
 
     def settings(self, chat):
@@ -787,21 +1012,48 @@ class Worker:
         return {"mode": "default", **saved}
 
     async def configure(self, chat, key, selected):
-        agent, cwd = await self.start_agent(chat)
+        initial_overrides = self.orchestrator_overrides(chat)
+        agent, cwd = await self.start_agent(chat, orchestrator=initial_overrides)
         try:
             session, result = await self.open_session(agent, chat, cwd)
             choices = self.settings(chat)
-            if key:
+            if key in CONFIG_IDS:
                 choices[key] = selected
                 if key == "model":
                     choices.pop("thought_level", None)
-            options = await self.apply_settings(agent, session, result, choices, required=key)
+            elif key in ORCHESTRATOR_CONFIG_IDS:
+                choices[key] = selected
+            options = await self.apply_settings(
+                agent, session, result, choices, required=key if key in CONFIG_IDS else None,
+            )
             self.save_config_cache(chat, options)
+            orch = build_orchestrator_options(options.get("model"), choices)
+            if key in ORCHESTRATOR_CONFIG_IDS:
+                if orch is None:
+                    raise APIError(400, "지원하지 않는 설정입니다.", "unsupported_setting")
+                field_key = key.removeprefix("orchestrator_")
+                if not any(item["value"] == selected for item in orch[field_key]["choices"]):
+                    raise APIError(400, "지원하지 않는 설정입니다.", "unsupported_setting")
+            if orch is not None:
+                choices["orchestrator_planner_model"] = orch["planner_model"]["current"]
+                choices["orchestrator_planner_effort"] = orch["planner_effort"]["current"]
+                choices["orchestrator_executor_model"] = orch["executor_model"]["current"]
+                choices["orchestrator_executor_effort"] = orch["executor_effort"]["current"]
+                choices["orchestrator_planner"] = orch["resolved"]["planner"]
+                choices["orchestrator_executor"] = orch["resolved"]["executor"]
+                options["orchestrator"] = {k: v for k, v in orch.items() if k != "resolved"}
+                target_overrides = (orch["resolved"]["planner"], orch["resolved"]["executor"])
+                if key and target_overrides != initial_overrides:
+                    self.sync_cli_orchestrator_settings(*target_overrides)
             if key:
                 confirmed = {
                     k: option["current"] for k, option in options.items()
-                    if any(item["value"] == option["current"] for item in option["choices"])
+                    if k in CONFIG_IDS and any(item["value"] == option["current"] for item in option["choices"])
                 }
+                for orch_key in ORCHESTRATOR_SETTING_KEYS:
+                    val = choices.get(orch_key)
+                    if isinstance(val, str) and val:
+                        confirmed[orch_key] = val
                 model_name = self.model_name_from(options)
                 if model_name:
                     confirmed["model_name"] = model_name
@@ -1230,9 +1482,19 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
             worker.wake.set()
         elif action == "config":
             key = payload.get("key")
-            if key is not None and key not in CONFIG_IDS:
+            if key is not None and key not in CONFIG_IDS and key not in ORCHESTRATOR_CONFIG_IDS:
                 raise web.HTTPBadRequest()
-            selected = value(payload, "value", 120) if key is not None else None
+            if key in ORCHESTRATOR_CONFIG_IDS:
+                raw_val = payload.get("value")
+                if not isinstance(raw_val, str) or len(raw_val) > 120:
+                    raise web.HTTPBadRequest()
+                try:
+                    raw_val.encode("utf-8")
+                except UnicodeError:
+                    raise web.HTTPBadRequest() from None
+                selected = raw_val.strip()
+            else:
+                selected = value(payload, "value", 120) if key is not None else None
             if key is None:
                 if not cli_idle() or auxiliary.locked():
                     return web.json_response({"options": worker.cached_config_options(chat), "deferred": True})

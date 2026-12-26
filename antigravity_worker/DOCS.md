@@ -14,7 +14,7 @@ Conversation history is stored in `/data/app`, the CLI environment is stored in 
 
 ## Chats & Approval Modes
 
-- **Chat settings**: Configure the model, reasoning effort, and approval mode per chat from the bottom of the composer; changes apply starting with the next message.
+- **Chat settings**: Configure the model, reasoning effort, and approval mode per chat from the bottom of the composer; changes apply starting with the next message. When **Orchestrator** is selected, separate **Planner** and **Executor** model and reasoning effort controls appear because Orchestrator pairs two models rather than using a single `thought_level` slider.
   - **Full access**: Handles `/config` file edits and terminal commands without extra prompts, including all HA state reads.
   - **Semi-auto**: Automatically approves file edits in the current chat folder; terminal commands and HA MCP calls still require confirmation.
   - **Manual**: Prompts for approval before every tool call.
