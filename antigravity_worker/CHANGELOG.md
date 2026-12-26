@@ -1,6 +1,7 @@
 # 0.2.19
 
-- Fixed **Restore pre-turn backup** button staying disabled immediately after a turn finished because `diffFor()` read stale `chatBusy`/`workerBusy` flags before `render()` updated them.
+- Fixed **Restore before this task** button staying disabled immediately after a turn finished because `diffFor()` read stale `chatBusy`/`workerBusy` flags before `render()` updated them.
+- Refined restore button and confirmation copy in Korean/English (`작업 이전 상태로 복구` / `Restore before this task`).
 
 # 0.2.18
 
