@@ -26,6 +26,7 @@ Home Assistant 안에서 Google Antigravity CLI를 웹 채팅으로 사용할 �
 - **공식 HA MCP (`ha-native`)**: Home Assistant 공식 MCP 서버(`/api/mcp`)만 사용하며, **설정 → 시스템 → AI**의 도구 및 읽기 전용 정책을 따릅니다. 전체 접근 모드에서는 노출된 관리 도구와 기기 제어도 자동 승인되고, 다른 모드에서는 개별 호출마다 확인합니다.
 - **외부 MCP 서버 (`mcp.servers`)**: `mcp_config.json`을 직접 만들지 않고도 `ha-mcp` 같은 추가 Streamable HTTP MCP 서버를 앱의 격리된 Unix 소켓 브로커로 중계해 연결할 수 있습니다. 비밀 URL과 선택적 Bearer 토큰은 에이전트 프로세스에 노출되지 않으며, 도구 호출도 `ha-native`와 동일한 대화별 승인 방식을 따릅니다.
 - **백업 및 설정 검사**: `/config`를 수정하는 작업은 시작 전 자동으로 스냅샷 백업을 생성하고, YAML 파일이 변경되면 작업 종료 후 `check_config` 검사를 수행합니다.
+- **핵심 파일 보호 훅 (`ha-file-guard`)**: 모든 승인 모드에서 동작하는 내장 fail-closed `PreToolUse` 훅이 `.storage/`, `.cloud/`, `home-assistant_v2.db*`, `secrets.yaml`/`.yml`, `hooks.json`, `/data/app`, `/opt/antigravity`의 수정·삭제를 차단하고, `configuration.yaml` 등 주요 YAML 파일 및 루트 디렉터리의 삭제·덮어쓰기·일괄 비우기를 막습니다(일반 설정 내용 편집은 계속 허용됩니다).
 - **알림 및 제목**: **⚙ 설정 → 알림**에서 작업 내부 알림을 선택할 수 있습니다(`실패·중단 시에만` [기본값], `모든 작업`, `끄기`). 변경 사항은 앱 재시작 없이 즉시 반영되며 CLI 업데이트 알림은 별도로 유지됩니다. 알림에는 `Antigravity task completed` / `failed` / `interrupted`, 요약, `Task:` 식별자가 포함됩니다. 새 대화는 첫 응답에서 에이전트가 요약 제목으로 자동 갱신하며, 직접 변경한 제목은 유지됩니다. 내부 알림은 다른 HA 사용자도 볼 수 있으므로 민감 정보를 입력하지 마세요. 실행 시간과 승인 대기 시간 제한은 없으며, 앱 재시작이나 연결 종료로 중단된 작업은 중복 실행을 막기 위해 자동 재시도하지 않습니다.
 
 ## 파일 첨부 및 작업 지침

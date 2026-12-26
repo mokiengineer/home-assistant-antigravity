@@ -19,7 +19,7 @@ RUN apt-get update \
 WORKDIR /opt/antigravity
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY ha_worker.py server.py acp.py login.py connections.py cli_update.py run.sh ./
+COPY ha_worker.py server.py acp.py login.py connections.py cli_update.py ha_file_guard.py run.sh ./
 COPY web ./web
 COPY skills ./skills
 ENV AGY_VERSION=${AGY_VERSION} PYTHONUNBUFFERED=1

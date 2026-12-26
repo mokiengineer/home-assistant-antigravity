@@ -1,3 +1,7 @@
+# 0.2.17
+
+- Added a built-in fail-closed `PreToolUse` file protection hook (`ha_file_guard.py`, registered automatically as `ha-file-guard` in `/data/agent/.gemini/config/hooks.json`) to block writes/deletes/mutations on critical HA and app paths (`.storage/`, `.cloud/`, `.HA_VERSION`, `.ha_run.lock`, `.uuid`, `home-assistant_v2.db*`, `secrets.yaml`/`.yml`, `hooks.json`, `/data/app`, `/opt/antigravity`) and prevent deleting or wiping core YAML files or root config directories.
+
 # 0.2.16
 
 - Added **Orchestrator** Planner and Executor model and reasoning effort selectors under **Chat settings**, synced safely to `/data/agent/.gemini/antigravity-cli/settings.json` (`orchestrator.planner` / `orchestrator.executor`) because `agy acp` omits `thought_level` when Orchestrator is selected.

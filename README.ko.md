@@ -36,7 +36,7 @@ https://github.com/mokiengineer/home-assistant-antigravity
 - **Ingress 웹 UI (한국어 / 영어)**: 관리자 전용(`system-admin`) 웹 채팅 인터페이스로 대화 기록, 파일/이미지 첨부, 모델 및 추론 강도 선택, 모델 사용 한도 막대를 지원합니다.
 - **공식 Home Assistant MCP (`ha-native`) 및 선택적 외부 MCP**: 격리된 Unix 소켓 브로커를 통해 Home Assistant 내장 `/api/mcp` 엔드포인트에 자동 연결하며, 필요 시 외부 Streamable HTTP MCP 서버(`ha-mcp` 등)도 같은 브로커로 중계해 `SUPERVISOR_TOKEN`·비밀 URL·Bearer 토큰을 에이전트 프로세스에 노출하지 않습니다.
 - **작업 알림 설정**: **⚙ 설정 → 알림**에서 Home Assistant 내부 알림을 실패·중단 시에만(기본값), 모든 작업, 또는 끄기로 즉시 전환할 수 있습니다.
-- **작업 전 백업 및 설정 검사**: 매 턴 시작 전 `/config` 스냅샷 백업을 자동 생성하고(`secrets.yaml` 제외), YAML 파일이 변경되면 `check_config` 검사를 수행합니다.
+- **작업 전 백업·파일 보호 훅·설정 검사**: 매 턴 시작 전 `/config` 스냅샷 백업을 자동 생성하고(`secrets.yaml` 제외), 모든 승인 모드에서 내장 fail-closed `PreToolUse` 훅(`ha-file-guard`)으로 핵심 HA/앱 파일을 보호하며, YAML 파일이 변경되면 `check_config` 검사를 수행합니다.
 - **내장 모범 사례 스킬**: `home-assistant-best-practices` 스킬을 에이전트 스킬 디렉터리에 자동으로 동기화합니다.
 - **앱 내 CLI 업데이트**: Google 공식 Linux `amd64` 릴리스 매니페스트를 주기적으로 확인하며, SHA-512 무결성 검증 업그레이드 및 이전 버전 복구를 지원합니다.
 - **선택적 SSH 프로필**: 필요 시 검증된 Ed25519 호스트 키 기반 SSH 접속 옵션을 구성할 수 있습니다.

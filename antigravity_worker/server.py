@@ -34,10 +34,25 @@ from login import Login
 
 
 ROOT = Path(__file__).parent
-VERSION = "0.2.16"
+VERSION = "0.2.17"
 DEFAULT_CHAT_TITLES = ("새 대화", "New chat")
 NOTIFICATION_MODES = ("all", "errors", "off")
 DEFAULT_NOTIFICATION_MODE = "errors"
+HA_FILE_GUARD_HOOK = {
+    "enabled": True,
+    "PreToolUse": [
+        {
+            "matcher": "run_command|write_file|edit_file",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "/usr/local/bin/python /opt/antigravity/ha_file_guard.py",
+                    "timeout": 10,
+                }
+            ],
+        }
+    ],
+}
 
 
 class APIError(Exception):
@@ -439,6 +454,47 @@ class Worker:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
+    def ensure_hooks_config(self):
+        agent_dir = self.data / "agent"
+        gemini_dir = agent_dir / ".gemini"
+        config_dir = gemini_dir / "config"
+        hooks_path = config_dir / "hooks.json"
+        for target in (agent_dir, gemini_dir, config_dir, hooks_path):
+            if target.is_symlink():
+                raise ACPError("CLI 설정 파일을 읽을 수 없습니다.")
+        data = {}
+        if hooks_path.exists():
+            if not hooks_path.is_file():
+                raise ACPError("CLI 설정 파일을 읽을 수 없습니다.")
+            try:
+                loaded = json.loads(hooks_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except (OSError, ValueError, UnicodeError):
+                data = {}
+        if data.get("ha-file-guard") == HA_FILE_GUARD_HOOK:
+            return
+        data["ha-file-guard"] = HA_FILE_GUARD_HOOK
+        for directory in (gemini_dir, config_dir):
+            directory.mkdir(mode=0o700, exist_ok=True)
+            if self.agent_uid is not None:
+                os.chown(directory, self.agent_uid, self.agent_uid, follow_symlinks=False)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=config_dir, mode="w", encoding="utf-8", delete=False) as output:
+                temporary = Path(output.name)
+                os.chmod(temporary, 0o600)
+                if self.agent_uid is not None:
+                    os.fchown(output.fileno(), self.agent_uid, self.agent_uid)
+                json.dump(data, output, ensure_ascii=False, indent=2)
+                output.write("\n")
+                output.flush()
+                os.fsync(output.fileno())
+            temporary.replace(hooks_path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
     async def start_agent(self, chat, *, orchestrator=None):
         cwd = self.data / "workspaces" / chat
         cwd.mkdir(mode=0o700, exist_ok=True)
@@ -448,6 +504,7 @@ class Worker:
             os.chown(cwd, self.agent_uid, self.agent_uid, follow_symlinks=False)
         if chat != "account-check":
             self.seed_workspace_instructions(cwd)
+            self.ensure_hooks_config()
             overrides = self.orchestrator_overrides(chat) if orchestrator is None else orchestrator
             self.sync_cli_orchestrator_settings(*overrides)
         full = chat != "account-check" and self.settings(chat)["mode"] == "full"
