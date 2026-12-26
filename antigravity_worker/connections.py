@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import urljoin, urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
@@ -16,11 +17,90 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 SOCKET = "/run/antigravity-ha/native.sock"
 WORKER_GID = 10001
 LOGGER = logging.getLogger(__name__)
+MCP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+RESERVED_MCP_NAMES = {"ha-native"}
+BLOCKED_MCP_HOSTS = {"supervisor", "172.30.32.2"}
+MAX_EXTERNAL_MCP_SERVERS = 10
+MAX_MCP_RESPONSE_BYTES = 8 * 1024 * 1024
+ALLOWED_MCP_METHODS = (
+    "initialize", "ping", "notifications/initialized", "notifications/cancelled",
+    "tools/list", "tools/call", "resources/list", "resources/read",
+    "resources/templates/list", "prompts/list", "prompts/get",
+)
 
 
 def app_options():
     path = Path("/data/options.json")
     return json.loads(path.read_text()) if path.exists() else {}
+
+
+def load_external_mcp_servers(options=None):
+    """Validate optional external Streamable HTTP MCP server options without logging secrets."""
+    raw_options = app_options() if options is None else options
+    if not isinstance(raw_options, dict):
+        return []
+    entries = raw_options.get("mcp_servers")
+    if not entries:
+        return []
+    if not isinstance(entries, list):
+        LOGGER.warning("External MCP config ignored: mcp_servers must be a list")
+        return []
+    if len(entries) > MAX_EXTERNAL_MCP_SERVERS:
+        LOGGER.warning("External MCP config truncated to %d servers", MAX_EXTERNAL_MCP_SERVERS)
+        entries = entries[:MAX_EXTERNAL_MCP_SERVERS]
+    servers = []
+    seen_names = set()
+    for idx, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            LOGGER.warning("External MCP entry #%d skipped: expected object", idx)
+            continue
+        raw_name = entry.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        if not MCP_NAME_RE.fullmatch(name):
+            LOGGER.warning("External MCP entry #%d skipped: invalid server name", idx)
+            continue
+        lower_name = name.lower()
+        if lower_name in RESERVED_MCP_NAMES:
+            LOGGER.warning("External MCP entry #%d (%s) skipped: reserved name", idx, name)
+            continue
+        if lower_name in seen_names:
+            LOGGER.warning("External MCP entry #%d (%s) skipped: duplicate name", idx, name)
+            continue
+        raw_url = entry.get("url")
+        url = raw_url.strip() if isinstance(raw_url, str) else ""
+        if not url or len(url) > 2048 or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in url):
+            LOGGER.warning("External MCP (%s) skipped: invalid URL", name)
+            continue
+        parsed = urlsplit(url)
+        try:
+            _ = parsed.port
+        except ValueError:
+            LOGGER.warning("External MCP (%s) skipped: invalid URL port", name)
+            continue
+        hostname = parsed.hostname or ""
+        if (
+            parsed.scheme not in ("http", "https")
+            or not hostname
+            or hostname.lower() in BLOCKED_MCP_HOSTS
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            LOGGER.warning("External MCP (%s) skipped: unsupported or disallowed URL", name)
+            continue
+        raw_token = entry.get("bearer_token")
+        if raw_token is None:
+            token = ""
+        elif isinstance(raw_token, str):
+            token = raw_token.strip()
+        else:
+            LOGGER.warning("External MCP (%s) skipped: invalid bearer_token type", name)
+            continue
+        if token and (len(token) > 4096 or any(ord(ch) < 32 or ord(ch) == 127 for ch in token)):
+            LOGGER.warning("External MCP (%s) skipped: invalid bearer_token value", name)
+            continue
+        seen_names.add(lower_name)
+        servers.append({"name": name, "url": url, "bearer_token": token})
+    return servers
 
 
 # HA notifications are shared. Only send short plain text, never raw tool output.
@@ -319,6 +399,10 @@ async def deliver_notices(worker, token):
                 FROM notices n JOIN turns t ON t.id=n.turn JOIN chats c ON c.id=t.chat
                 WHERE n.delivered=0 ORDER BY n.turn LIMIT 20
             """):
+                if hasattr(worker, "should_notify_turn") and not worker.should_notify_turn(notice["status"]):
+                    worker.write("UPDATE notices SET delivered=1 WHERE turn=? AND service=?",
+                                 notice["turn"], notice["service"])
+                    continue
                 payload = notice_payload(notice)
                 try:
                     async with client.post(
@@ -354,16 +438,90 @@ async def deliver_notices(worker, token):
             await asyncio.sleep(15)
 
 
-# Streamable HTTP on Home Assistant's configured main URL is stateless.
-# Keep the Supervisor credential in this process, not in ACP or tool arguments.
-async def native_rpc(request, client, token, worker):
+def _valid_session_id(value):
+    if isinstance(value, str) and 1 <= len(value) <= 256 and all(33 <= ord(ch) <= 126 for ch in value):
+        return value
+    return ""
+
+
+def _same_origin_redirect(base_url, location):
+    if not isinstance(location, str) or not location:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in location):
+        return ""
+    base = urlsplit(base_url)
+    target_url = urljoin(base_url, location)
+    target = urlsplit(target_url)
+    if target.scheme == base.scheme and target.netloc == base.netloc:
+        return target_url
+    return ""
+
+
+def parse_sse_jsonrpc(text, request_id):
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    for block in normalized.split("\n\n"):
+        data_lines = []
+        for line in block.split("\n"):
+            if line.startswith("data:"):
+                value = line[5:]
+                if value.startswith(" "):
+                    value = value[1:]
+                data_lines.append(value)
+        if not data_lines:
+            continue
+        payload = "\n".join(data_lines).strip()
+        if not payload:
+            continue
+        try:
+            obj = json.loads(payload)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and obj.get("jsonrpc") == "2.0" and "id" in obj and obj.get("id") == request_id:
+            return obj
+    return None
+
+
+async def _read_limited(response, limit=MAX_MCP_RESPONSE_BYTES):
+    chunks = bytearray()
+    async for chunk in response.content.iter_chunked(65536):
+        chunks.extend(chunk)
+        if len(chunks) > limit:
+            raise web.HTTPBadGateway()
+    return bytes(chunks)
+
+
+async def _parse_mcp_http_response(response, request_id):
+    raw = await _read_limited(response)
+    content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+    if content_type == "text/event-stream":
+        result = parse_sse_jsonrpc(raw.decode("utf-8"), request_id)
+        if result is None:
+            raise web.HTTPBadGateway()
+        return result
+    result = json.loads(raw)
+    if not isinstance(result, dict) or result.get("jsonrpc") != "2.0" or "id" not in result or result.get("id") != request_id:
+        raise web.HTTPBadGateway()
+    return result
+
+
+# Streamable HTTP MCP endpoints stay isolated behind this broker so credentials and secret URLs
+# never enter the agent process.
+async def _relay_mcp_rpc(
+    request,
+    client,
+    worker,
+    *,
+    url,
+    label,
+    permission_prefix,
+    bearer_token="",
+    allow_same_origin_redirect=False,
+):
     data = await request.json()
     if not isinstance(data, dict) or data.get("jsonrpc") != "2.0":
         raise web.HTTPBadRequest()
     method = data.get("method")
-    if method not in ("initialize", "ping", "notifications/initialized", "notifications/cancelled",
-                      "tools/list", "tools/call", "resources/list", "resources/read",
-                      "resources/templates/list", "prompts/list", "prompts/get"):
+    if method not in ALLOWED_MCP_METHODS:
         return web.json_response({"jsonrpc": "2.0", "id": data.get("id"),
                                   "error": {"code": -32601, "message": "Method not found"}})
     if method in ("tools/call", "resources/read", "prompts/get"):
@@ -373,36 +531,85 @@ async def native_rpc(request, client, token, worker):
         if not worker.full_turn:
             params = data.get("params") or {}
             name = params.get("name") or method
-            if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_./-]{1,180}", name):
+            if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.:/-]{1,180}", name):
                 raise web.HTTPBadRequest()
             choice = await worker.request_permission({
-                "sessionId": session, "toolCall": {"title": "HA MCP / " + name, "kind": "other"},
+                "sessionId": session, "toolCall": {"title": f"{permission_prefix} / {name}", "kind": "other"},
                 "options": [{"kind": "allow_once", "optionId": "yes"},
                             {"kind": "reject_once", "optionId": "no"}]})
             if (choice["outcome"].get("optionId") != "yes" or worker.cancelled
                     or session != worker.session or not worker.native_active):
                 raise web.HTTPForbidden()
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+    headers = {"Accept": "application/json, text/event-stream"}
+    if bearer_token:
+        headers["Authorization"] = f"Bearer {bearer_token}"
     version = request.headers.get("MCP-Protocol-Version", "")
     if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", version):
         headers["MCP-Protocol-Version"] = version
+    session_id = _valid_session_id(request.headers.get("Mcp-Session-Id", ""))
+    if session_id:
+        headers["Mcp-Session-Id"] = session_id
+    target_url = url
     try:
-        async with client.post("http://supervisor/core/api/mcp", headers=headers, json=data,
-                               timeout=ClientTimeout(total=120), allow_redirects=False) as response:
-            if response.status in (202, 204):
-                return web.Response(status=202)
-            if response.status != 200:
-                LOGGER.warning("HA native MCP upstream HTTP %d", response.status)
-                raise web.HTTPBadGateway()
-            result = await response.json()
-            if not isinstance(result, dict) or result.get("jsonrpc") != "2.0" or result.get("id") != data.get("id"):
-                raise web.HTTPBadGateway()
-            return web.json_response(result)
-    except (ClientError, asyncio.TimeoutError, ValueError):
+        for attempt in range(2):
+            async with client.post(target_url, headers=headers, json=data,
+                                   timeout=ClientTimeout(total=120), allow_redirects=False) as response:
+                if (
+                    allow_same_origin_redirect
+                    and attempt == 0
+                    and response.status in (307, 308)
+                ):
+                    redirect_url = _same_origin_redirect(target_url, response.headers.get("Location", ""))
+                    if redirect_url:
+                        target_url = redirect_url
+                        continue
+                out_headers = {}
+                resp_session = _valid_session_id(response.headers.get("Mcp-Session-Id", ""))
+                if resp_session:
+                    out_headers["Mcp-Session-Id"] = resp_session
+                if response.status in (202, 204):
+                    return web.Response(status=202, headers=out_headers)
+                if response.status != 200:
+                    LOGGER.warning("%s upstream HTTP %d", label, response.status)
+                    raise web.HTTPBadGateway()
+                if "id" not in data:
+                    await _read_limited(response)
+                    return web.Response(status=202, headers=out_headers)
+                result = await _parse_mcp_http_response(response, data["id"])
+                return web.json_response(result, headers=out_headers)
+        raise web.HTTPBadGateway()
+    except (ClientError, asyncio.TimeoutError, ValueError, UnicodeDecodeError):
         raise web.HTTPBadGateway() from None
 
 
-async def native_stdio():
+async def native_rpc(request, client, token, worker):
+    return await _relay_mcp_rpc(
+        request,
+        client,
+        worker,
+        url="http://supervisor/core/api/mcp",
+        label="HA native MCP",
+        permission_prefix="HA MCP",
+        bearer_token=token,
+        allow_same_origin_redirect=False,
+    )
+
+
+async def external_rpc(request, client, server_cfg, worker):
+    name = server_cfg["name"]
+    return await _relay_mcp_rpc(
+        request,
+        client,
+        worker,
+        url=server_cfg["url"],
+        label=f"External MCP ({name})",
+        permission_prefix=f"MCP ({name})",
+        bearer_token=server_cfg.get("bearer_token", ""),
+        allow_same_origin_redirect=True,
+    )
+
+
+async def native_stdio(route="/native", label="HA native MCP"):
     """Relay ACP's newline JSON-RPC messages, without retrying actions."""
     from aiohttp import UnixConnector
     async with ClientSession(connector=UnixConnector(path=SOCKET), trust_env=False,
@@ -414,9 +621,13 @@ async def native_stdio():
                 data = json.loads(line)
                 if not isinstance(data, dict):
                     continue
-                async with client.post("http://localhost/native", json=data, headers=headers,
+                async with client.post(f"http://localhost{route}", json=data, headers=headers,
                                        allow_redirects=False) as response:
+                    resp_session = _valid_session_id(response.headers.get("Mcp-Session-Id", ""))
+                    if resp_session:
+                        headers["Mcp-Session-Id"] = resp_session
                     if "id" not in data:
+                        await response.read()
                         continue
                     response.raise_for_status()
                     result = await response.json()
@@ -428,11 +639,11 @@ async def native_stdio():
                 if not isinstance(data, dict) or "id" not in data:
                     continue
                 result = {"jsonrpc": "2.0", "id": data["id"],
-                          "error": {"code": -32000, "message": "HA native MCP request failed or denied"}}
+                          "error": {"code": -32000, "message": f"{label} request failed or denied"}}
             print(json.dumps(result, ensure_ascii=False), flush=True)
 
 
-async def probe_native(worker, version="0.2.14"):
+async def probe_native(worker, version="0.2.15"):
     """Check the same unprivileged transport as the CLI, without invoking a tool."""
     proc = await asyncio.create_subprocess_exec(
         "/usr/local/bin/python", "/opt/antigravity/connections.py", "native-mcp",
@@ -457,7 +668,41 @@ async def probe_native(worker, version="0.2.14"):
             await proc.wait()
 
 
-def native_broker(token, worker):
+async def probe_external(worker, name, version="0.2.15"):
+    """Check an external MCP broker relay without invoking any tool or logging secrets."""
+    proc = await asyncio.create_subprocess_exec(
+        "/usr/local/bin/python", "/opt/antigravity/connections.py", "external-mcp", name,
+        env=worker.agent_env, cwd="/data/agent", **worker.identity,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    messages = [
+        {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+         "clientInfo": {"name": "antigravity-ha", "version": version}}},
+        {"method": "notifications/initialized"},
+        {"id": 2, "method": "tools/list", "params": {}},
+    ]
+    try:
+        payload = b"".join(json.dumps(dict(m, jsonrpc="2.0")).encode() + b"\n" for m in messages)
+        output, _ = await asyncio.wait_for(proc.communicate(payload), 10)
+        lines = output.splitlines()
+        if len(lines) < 2:
+            print(f"External MCP ({name}) unavailable", flush=True)
+            return
+        init, listing = json.loads(lines[0]), json.loads(lines[1])
+        if "error" in init or "error" in listing:
+            print(f"External MCP ({name}) unavailable", flush=True)
+            return
+        tools = listing.get("result", {}).get("tools", [])
+        print(f"External MCP ({name}) initialized", "serverInfo" in init.get("result", {}),
+              "tool count", len(tools), flush=True)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
+def native_broker(token, worker, external_servers=()):
+    ext_map = {server["name"]: server for server in external_servers}
+
     async def lifecycle(_app):
         path = Path(SOCKET)
         path.parent.mkdir(mode=0o700, exist_ok=True)
@@ -468,18 +713,27 @@ def native_broker(token, worker):
         path.parent.chmod(0o710)
         path.unlink(missing_ok=True)
         async with ClientSession(timeout=ClientTimeout(total=5), trust_env=False) as client:
-            async def native(request):
-                return await native_rpc(request, client, token, worker)
-
             app = web.Application(client_max_size=8 * 1024 * 1024)
-            app.router.add_post("/native", native)
+            if token:
+                async def native(request):
+                    return await native_rpc(request, client, token, worker)
+
+                app.router.add_post("/native", native)
+            if ext_map:
+                async def external(request):
+                    server_cfg = ext_map.get(request.match_info["name"])
+                    if server_cfg is None:
+                        raise web.HTTPNotFound()
+                    return await external_rpc(request, client, server_cfg, worker)
+
+                app.router.add_post("/mcp/{name}", external)
             runner = web.AppRunner(app, access_log=None)
             await runner.setup()
             try:
                 await web.UnixSite(runner, SOCKET).start()
                 os.chown(path, 0, WORKER_GID)
                 path.chmod(0o660)
-                LOGGER.info("HA native MCP broker ready")
+                LOGGER.info("MCP broker ready (native=%s, external=%s)", bool(token), list(ext_map))
                 yield
             finally:
                 await runner.cleanup()
@@ -535,7 +789,12 @@ def write_ssh_profile(host, port, user, public_host_key):
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["native-mcp"]:
-        asyncio.run(native_stdio())
+        asyncio.run(native_stdio("/native", "HA native MCP"))
+    elif len(sys.argv) == 3 and sys.argv[1] == "external-mcp":
+        ext_name = sys.argv[2]
+        if not MCP_NAME_RE.fullmatch(ext_name) or ext_name.lower() in RESERVED_MCP_NAMES:
+            raise SystemExit("Invalid external MCP server name")
+        asyncio.run(native_stdio(f"/mcp/{ext_name}", f"External MCP ({ext_name})"))
     elif sys.argv[1:] == ["ssh"]:
         configure_ssh()
     elif len(sys.argv) == 6 and sys.argv[1] == "ssh-user":

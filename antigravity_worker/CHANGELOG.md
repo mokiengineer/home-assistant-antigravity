@@ -1,3 +1,9 @@
+# 0.2.15
+
+- Added a **Notifications** option in **⚙ Settings** (`errors` [default], `all`, `off`) to control Home Assistant persistent notifications for chat tasks without restarting the app. CLI update notifications remain separate.
+- Added optional `mcp_servers` configuration (`name`, `url`, optional `bearer_token`) in the app **Configuration** tab to connect external Streamable HTTP MCP servers (such as `ha-mcp`) through the isolated Unix socket broker, keeping secret URLs/tokens out of the agent process and enforcing per-chat approval modes.
+- Restricted `/data/options.json` permissions to `0600` at startup so the unprivileged agent process cannot read configured secrets.
+
 # 0.2.14
 
 - Switched MCP to the official `ha-native` server exclusively and removed the legacy `home-assistant` MCP (`get_entity_state`) server and broker (`/state/{entity}`) route.

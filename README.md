@@ -34,7 +34,8 @@ https://github.com/mokiengineer/home-assistant-antigravity
 ## Features
 
 - **Ingress Web UI (KO / EN)**: Admin-only (`system-admin`) web chat with conversation history, file/image attachments, model & reasoning effort selection, and quota bars.
-- **Official Home Assistant MCP (`ha-native`)**: Connects exclusively to Home Assistant's built-in `/api/mcp` endpoint through an isolated Unix socket broker, keeping `SUPERVISOR_TOKEN` out of the agent process.
+- **Official Home Assistant MCP (`ha-native`) & Optional External MCP**: Connects automatically to Home Assistant's built-in `/api/mcp` endpoint and optionally relays external Streamable HTTP MCP servers (such as `ha-mcp`) through the same isolated Unix socket broker, keeping `SUPERVISOR_TOKEN`, secret URLs, and bearer tokens out of the agent process.
+- **Configurable Task Notifications**: Choose whether Home Assistant persistent notifications are sent for failures/interruptions only (default), all tasks, or turned off directly from **⚙ Settings → Notifications**.
 - **Pre-turn Backup & Config Check**: Automatically snapshots `/config` before each turn (excluding `secrets.yaml`) and runs `check_config` when YAML files change.
 - **Bundled Best-Practices Skill**: Syncs `home-assistant-best-practices` into the agent skill directory automatically.
 - **In-App CLI Updates**: Periodically checks Google's official Linux `amd64` release manifest and supports verified SHA-512 upgrades and rollback.

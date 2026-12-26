@@ -11,3 +11,16 @@ configuration:
   ssh_host_key:
     name: SSH 호스트 공개키 (Ed25519)
     description: SSH 서버의 검증된 Ed25519 공개키입니다. 호스트·포트·사용자와 함께 입력해야 활성화됩니다.
+  mcp_servers:
+    name: 외부 MCP 서버
+    description: 앱 브로커를 통해 중계할 선택적 Streamable HTTP MCP 서버 목록입니다(예: ha-mcp). Home Assistant 공식 내장 /api/mcp(ha-native)는 자동으로 연결되므로 추가하지 않아도 됩니다.
+    fields:
+      name:
+        name: 서버 이름
+        description: 고유 식별자입니다(영문, 숫자, 하이픈, 밑줄 사용 가능; ha-native는 예약됨).
+      url:
+        name: 서버 URL
+        description: HTTP 또는 HTTPS Streamable HTTP MCP 엔드포인트 URL입니다(내부 Docker 호스트명 지원). 비밀 URL은 에이전트 프로세스에 노출되지 않습니다.
+      bearer_token:
+        name: Bearer 토큰 (선택)
+        description: 앱 브로커만 전달할 선택적 Authorization Bearer 토큰입니다. URL 자체에 비밀 경로가 포함되어 있거나 인증이 필요 없으면 비워 두세요.

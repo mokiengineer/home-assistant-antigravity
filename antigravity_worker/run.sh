@@ -7,6 +7,9 @@ done
 install -d -m 0700 /data/app
 install -d -m 0700 -o agy -g agy /data/agent
 install -d -m 0711 -o root -g root /data/workspaces
+if [ -f /data/options.json ] && [ ! -L /data/options.json ]; then
+    chmod 0600 /data/options.json
+fi
 runuser -u agy -- sh -eu -c '
     umask 077
     skills=/data/agent/.gemini/antigravity-cli/skills

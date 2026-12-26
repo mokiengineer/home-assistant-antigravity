@@ -11,3 +11,16 @@ configuration:
   ssh_host_key:
     name: SSH host key (Ed25519)
     description: Verified Ed25519 public host key of the SSH server. Required with host, port, and user to enable SSH.
+  mcp_servers:
+    name: External MCP servers
+    description: Optional Streamable HTTP MCP servers (such as ha-mcp) relayed through the isolated app broker. Home Assistant's built-in /api/mcp (ha-native) is connected automatically and does not need to be added here.
+    fields:
+      name:
+        name: Server name
+        description: Unique identifier (letters, numbers, hyphens, underscores; ha-native is reserved).
+      url:
+        name: Server URL
+        description: HTTP or HTTPS Streamable HTTP MCP endpoint URL (internal Docker hostnames are supported). Secret URLs are kept out of the agent process.
+      bearer_token:
+        name: Bearer token (optional)
+        description: Optional Authorization Bearer token sent only by the app broker. Leave empty when the URL itself carries the secret path or no token is required.

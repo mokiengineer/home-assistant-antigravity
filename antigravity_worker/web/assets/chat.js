@@ -85,6 +85,8 @@ let lastSettingsState;
 let lastVersionState;
 let lastAuthStatus = "";
 let lastInstructionsAction = "";
+let lastNotificationMode = "errors";
+let lastNotificationsAction = "";
 const openActivity = new Set();
 const settingKeys = ["model", "thought_level", "mode"];
 const mobileQuery = window.matchMedia("(max-width: 760px)");
@@ -749,6 +751,10 @@ byId("open-preferences").onclick = report(async () => {
   byId("preferences").showModal();
   byId("instructions-status").textContent = "";
   lastInstructionsAction = "";
+  byId("notifications-status").textContent = "";
+  lastNotificationsAction = "";
+  const notifySelect = byId("task-notifications");
+  notifySelect.disabled = true;
   if (!loginToken) {
     byId("account-status").textContent = t("prefs.accountChecking");
     byId("logout").disabled = true;
@@ -757,7 +763,15 @@ byId("open-preferences").onclick = report(async () => {
     .catch((error) => { byId("account-status").textContent = error.message; });
   const rules = api("instructions").then(({ text }) => { byId("instructions").value = text; })
     .catch((error) => { byId("instructions-status").textContent = error.message; });
-  await Promise.all([account, rules, refreshCLI()]);
+  const notifications = api("notifications").then(({ mode }) => {
+    lastNotificationMode = mode;
+    notifySelect.value = mode;
+  }).catch((error) => {
+    byId("notifications-status").textContent = error.message;
+  }).finally(() => {
+    notifySelect.disabled = false;
+  });
+  await Promise.all([account, rules, notifications, refreshCLI()]);
 });
 
 byId("close-preferences").onclick = () => byId("preferences").close();
@@ -848,6 +862,24 @@ async function updateInstructions(reset) {
 
 byId("save-instructions").onclick = () => updateInstructions(false);
 byId("reset-instructions").onclick = () => updateInstructions(true);
+byId("task-notifications").onchange = async (event) => {
+  const select = event.target;
+  const status = byId("notifications-status");
+  select.disabled = true;
+  try {
+    const result = await api("notifications", { mode: select.value });
+    lastNotificationMode = result.mode;
+    select.value = result.mode;
+    lastNotificationsAction = "saved";
+    status.textContent = t("prefs.notificationsSaved");
+  } catch (error) {
+    select.value = lastNotificationMode;
+    lastNotificationsAction = "";
+    status.textContent = error.message;
+  } finally {
+    select.disabled = false;
+  }
+};
 byId("logout").onclick = async () => {
   if (!window.confirm(t("prefs.logoutConfirm"))) return;
   byId("logout").disabled = true;
@@ -955,6 +987,7 @@ function applyLanguage() {
   }
   if (lastInstructionsAction === "saved") byId("instructions-status").textContent = t("prefs.instructionsSaved");
   else if (lastInstructionsAction === "restored") byId("instructions-status").textContent = t("prefs.instructionsRestored");
+  if (lastNotificationsAction === "saved") byId("notifications-status").textContent = t("prefs.notificationsSaved");
   if (lastSettingsState) {
     renderSettings(lastSettingsState.options, lastSettingsState.deferred, lastSettingsState.warning);
   } else {

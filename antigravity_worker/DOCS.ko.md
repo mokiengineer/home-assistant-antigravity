@@ -24,8 +24,9 @@ Home Assistant 안에서 Google Antigravity CLI를 웹 채팅으로 사용할 �
 ## Home Assistant 연동 및 안전장치
 
 - **공식 HA MCP (`ha-native`)**: Home Assistant 공식 MCP 서버(`/api/mcp`)만 사용하며, **설정 → 시스템 → AI**의 도구 및 읽기 전용 정책을 따릅니다. 전체 접근 모드에서는 노출된 관리 도구와 기기 제어도 자동 승인되고, 다른 모드에서는 개별 호출마다 확인합니다.
+- **외부 MCP 서버 (`mcp_servers`)**: `mcp_config.json`을 직접 만들지 않고도 `ha-mcp` 같은 추가 Streamable HTTP MCP 서버를 앱의 격리된 Unix 소켓 브로커로 중계해 연결할 수 있습니다. 비밀 URL과 선택적 Bearer 토큰은 에이전트 프로세스에 노출되지 않으며, 도구 호출도 `ha-native`와 동일한 대화별 승인 방식을 따릅니다.
 - **백업 및 설정 검사**: `/config`를 수정하는 작업은 시작 전 자동으로 스냅샷 백업을 생성하고, YAML 파일이 변경되면 작업 종료 후 `check_config` 검사를 수행합니다.
-- **알림 및 제목**: 작업 완료·실패·중단은 Home Assistant 내부 알림(`Antigravity task completed` / `failed` / `interrupted`, 요약, `Task:` 식별자)으로 전달됩니다. 새 대화는 첫 응답에서 에이전트가 요약 제목으로 자동 갱신하며, 직접 변경한 제목은 유지됩니다. 내부 알림은 다른 HA 사용자도 볼 수 있으므로 민감 정보를 입력하지 마세요. 실행 시간과 승인 대기 시간 제한은 없으며, 앱 재시작이나 연결 종료로 중단된 작업은 중복 실행을 막기 위해 자동 재시도하지 않습니다.
+- **알림 및 제목**: **⚙ 설정 → 알림**에서 작업 내부 알림을 선택할 수 있습니다(`실패·중단 시에만` [기본값], `모든 작업`, `끄기`). 변경 사항은 앱 재시작 없이 즉시 반영되며 CLI 업데이트 알림은 별도로 유지됩니다. 알림에는 `Antigravity task completed` / `failed` / `interrupted`, 요약, `Task:` 식별자가 포함됩니다. 새 대화는 첫 응답에서 에이전트가 요약 제목으로 자동 갱신하며, 직접 변경한 제목은 유지됩니다. 내부 알림은 다른 HA 사용자도 볼 수 있으므로 민감 정보를 입력하지 마세요. 실행 시간과 승인 대기 시간 제한은 없으며, 앱 재시작이나 연결 종료로 중단된 작업은 중복 실행을 막기 위해 자동 재시도하지 않습니다.
 
 ## 파일 첨부 및 작업 지침
 
@@ -41,3 +42,12 @@ Home Assistant 안에서 Google Antigravity CLI를 웹 채팅으로 사용할 �
 Home Assistant의 **앱 → 구성** 탭에서 다음 항목을 설정할 수 있습니다.
 
 - **SSH 호스트 / 포트 / 사용자 / Ed25519 호스트 공개키** (`ssh_host`, `ssh_port`, `ssh_user`, `ssh_host_key`): 원격 SSH 연결이 필요할 때 입력합니다. 앱을 시작하면 로그에 **HA SSH 앱 전용 공개키**가 출력되며, 대상 SSH 서버에 등록한 뒤 `ssh -F /data/agent/.ssh/ha_config ha-terminal`로 접속합니다. 권한을 회수하려면 SSH 서버에서 해당 공개키를 삭제합니다.
+- **외부 MCP 서버** (`mcp_servers`): 앱 브로커로 중계할 추가 Streamable HTTP MCP 서버 목록입니다(최대 10개, `ha-native`는 예약 이름이며 자동 연결됨). 각 항목에 `name`, `url`(내부 Docker 호스트명을 포함한 HTTP/HTTPS 주소), 선택적 `bearer_token`을 지정합니다. 비밀 URL과 토큰은 에이전트 프로세스에 전달되거나 로그에 기록되지 않습니다. `ha-mcp`처럼 URL 경로에 비밀 값이 포함된 서버는 `bearer_token`을 비워 두세요.
+
+  ```yaml
+  mcp_servers:
+    - name: ha-mcp
+      url: "http://<ha-mcp-호스트>:<포트>/<비밀-경로>"
+  ```
+
+  `mcp_servers` 변경 후에는 앱을 다시 시작해야 적용됩니다.

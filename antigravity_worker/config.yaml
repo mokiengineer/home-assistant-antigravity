@@ -1,6 +1,6 @@
 name: Antigravity for HA
 description: Unofficial Google Antigravity CLI assistant for Home Assistant
-version: "0.2.14"
+version: "0.2.15"
 slug: antigravity_worker
 url: https://github.com/mokiengineer/home-assistant-antigravity
 arch:
@@ -25,8 +25,13 @@ options:
   ssh_port: 22
   ssh_user: root
   ssh_host_key: ""
+  mcp_servers: []
 schema:
   ssh_host: str
   ssh_port: port
   ssh_user: str
   ssh_host_key: str
+  mcp_servers:
+    - name: str
+      url: str
+      bearer_token: password?

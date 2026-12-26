@@ -113,7 +113,7 @@ summary{cursor:pointer}
 #settings-fields label{display:grid;gap:.2rem;font-size:.84rem;color:var(--muted)}
 #settings-fields select{display:block;width:100%;color:var(--text)}
 #settings-status,#approval-note{display:block;font-size:.8rem;color:var(--muted);line-height:1.4;margin:.35rem 0}
-#settings-status:empty,#usage-status:empty,#instructions-status:empty,#cli-status:empty{display:none}
+#settings-status:empty,#usage-status:empty,#instructions-status:empty,#notifications-status:empty,#cli-status:empty{display:none}
 #usage{border:1px solid var(--border);border-radius:.75rem;background:var(--surface);padding:.5rem .65rem;font-size:.78rem}
 #usage summary{font-weight:600;color:var(--text)}
 #usage[open]{max-height:30dvh;overflow:auto}

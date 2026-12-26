@@ -23,8 +23,10 @@ from connections import (
     clean_agent_summary,
     clean_agent_title,
     deliver_notices,
+    load_external_mcp_servers,
     native_broker,
     parse_reply_metadata,
+    probe_external,
     probe_native,
 )
 from cli_update import CLIUpdater
@@ -32,8 +34,10 @@ from login import Login
 
 
 ROOT = Path(__file__).parent
-VERSION = "0.2.14"
+VERSION = "0.2.15"
 DEFAULT_CHAT_TITLES = ("새 대화", "New chat")
+NOTIFICATION_MODES = ("all", "errors", "off")
+DEFAULT_NOTIFICATION_MODE = "errors"
 
 
 class APIError(Exception):
@@ -200,6 +204,7 @@ class Worker:
         self.title_applied = False
         self.native_active = False
         self.mcp_servers = []
+        self.external_mcp_names = []
         self.full_turn = False
         self.ha_token = None
         self.notification_services = []
@@ -274,10 +279,26 @@ class Worker:
         rows = self.read("SELECT value FROM app_settings WHERE key='instructions'")
         return rows[0]["value"] if rows else DEFAULT_INSTRUCTIONS
 
+    def notification_mode(self):
+        rows = self.read("SELECT value FROM app_settings WHERE key='task_notifications'")
+        mode = rows[0]["value"] if rows else DEFAULT_NOTIFICATION_MODE
+        return mode if mode in NOTIFICATION_MODES else DEFAULT_NOTIFICATION_MODE
+
+    def should_notify_turn(self, status):
+        mode = self.notification_mode()
+        if mode == "all":
+            return status in ("completed", "failed", "interrupted")
+        if mode == "errors":
+            return status in ("failed", "interrupted")
+        return False
+
     def workspace_instructions(self):
         rules = self.instructions()
-        if self.mcp_servers:
+        if any(server.get("name") == "ha-native" for server in self.mcp_servers):
             rules += "\n" + NATIVE_RULE + "\n"
+        if self.external_mcp_names:
+            names = ", ".join(self.external_mcp_names)
+            rules += f"\n- 추가로 구성된 외부 MCP 서버({names})의 도구도 필요 시 사용할 수 있다.\n"
         if (self.data / "agent/.ssh/ha_config").is_file():
             rules += "\n- 승인된 SSH 접속에는 ssh -F /data/agent/.ssh/ha_config ha-terminal을 사용한다.\n"
         return rules
@@ -553,7 +574,7 @@ class Worker:
                             "UPDATE chats SET title_auto=0 WHERE id=? AND title_auto=1",
                             (turn["chat"],),
                         )
-                    if final_status in ("completed", "failed", "interrupted"):
+                    if self.should_notify_turn(final_status):
                         self.db.executemany("INSERT OR IGNORE INTO notices(turn,service,status) VALUES (?,?,?)",
                                             [(turn["id"], service, final_status)
                                              for service in self.notification_services])
@@ -982,7 +1003,7 @@ def clear_config_caches(worker):
 
 def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent_uid=None,
                login_command=None, quota_command=None, supervisor_token=None, enable_cli_updates=False,
-               cli_check_interval=None, cli_initial_delay=None):
+               cli_check_interval=None, cli_initial_delay=None, external_mcp_servers=None):
     worker = Worker(data, command, agent_env, agent_uid)
     login = Login(login_command, agent_env, agent_uid, data / "agent") if login_command else None
     auxiliary = asyncio.Lock()
@@ -1074,11 +1095,16 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
                 "import os;print('HA access probe',os.access('/config/configuration.yaml',os.R_OK),os.access('/config',os.W_OK),os.access('/config/packages',os.W_OK))",
                 env=agent_env, **{**worker.identity, "extra_groups": (0,)})
             await probe.wait()
+        probes = []
         if supervisor_token:
-            try:
-                await probe_native(worker, VERSION)
-            except Exception as exc:
-                print("HA native MCP probe failed", type(exc).__name__, flush=True)
+            probes.append(("HA native MCP", probe_native(worker, VERSION)))
+        for name in worker.external_mcp_names:
+            probes.append((f"External MCP ({name})", probe_external(worker, name, VERSION)))
+        if probes:
+            results = await asyncio.gather(*(coro for _, coro in probes), return_exceptions=True)
+            for (label, _), result in zip(probes, results):
+                if isinstance(result, Exception):
+                    print(label, "probe failed", type(result).__name__, flush=True)
         queue = asyncio.create_task(worker.queue(auxiliary))
         notifications = asyncio.create_task(deliver_notices(worker, supervisor_token)) if supervisor_token else None
         yield
@@ -1376,6 +1402,15 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
             worker.write("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('instructions',?)", rules + "\n")
         return web.json_response({"text": worker.instructions()})
 
+    async def notifications(request):
+        if request.method == "POST":
+            payload = await body(request)
+            mode = payload.get("mode")
+            if set(payload) != {"mode"} or mode not in NOTIFICATION_MODES:
+                raise web.HTTPBadRequest()
+            worker.write("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('task_notifications',?)", mode)
+        return web.json_response({"mode": worker.notification_mode()})
+
     generation = secrets.token_hex(8)
 
     async def chat_state(request):
@@ -1388,13 +1423,21 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
         return web.json_response({"cursor": cursor, "state": worker.snapshot(chat)})
 
     app = web.Application(middlewares=[ingress], client_max_size=MAX_UPLOAD_BODY)
+    ext_servers = load_external_mcp_servers() if external_mcp_servers is None else list(external_mcp_servers)
     if supervisor_token:
         worker.notification_services = ["persistent_notification.create"]
-        worker.mcp_servers = [{
+        worker.mcp_servers.append({
             "name": "ha-native", "command": "/usr/local/bin/python",
             "args": ["/opt/antigravity/connections.py", "native-mcp"], "env": [],
-        }]
-        app.cleanup_ctx.append(native_broker(supervisor_token, worker))
+        })
+    for srv in ext_servers:
+        worker.mcp_servers.append({
+            "name": srv["name"], "command": "/usr/local/bin/python",
+            "args": ["/opt/antigravity/connections.py", "external-mcp", srv["name"]], "env": [],
+        })
+        worker.external_mcp_names.append(srv["name"])
+    if supervisor_token or ext_servers:
+        app.cleanup_ctx.append(native_broker(supervisor_token, worker, ext_servers))
     app.cleanup_ctx.append(lifecycle)
     app.on_startup.append(bridge.start)
     app.on_response_prepare.append(security_headers)
@@ -1408,6 +1451,8 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
     app.router.add_post("/api/usage", usage)
     app.router.add_get("/api/instructions", instructions)
     app.router.add_post("/api/instructions", instructions)
+    app.router.add_get("/api/notifications", notifications)
+    app.router.add_post("/api/notifications", notifications)
     app.router.add_get("/api/version", cli_version)
     app.router.add_get("/api/cli-update", cli_update)
     app.router.add_post("/api/cli-update", cli_update)
