@@ -24,7 +24,7 @@ https://github.com/mokiengineer/home-assistant-antigravity
 
 ## 요구 사항
 
-- **아키텍처**: `amd64` (`x86_64`) 전용입니다. (`aarch64` / Raspberry Pi / HA Green은 아직 테스트 및 활성화되지 않았습니다.)
+- **아키텍처**: `amd64` (`x86_64`) 및 `aarch64` (`arm64`, 실험적 — GitHub Actions 네이티브 ARM64 러너 CI 검증 적용, 실제 HA OS 기기 동작 피드백 환영).
 - **Home Assistant**: Supervisor Ingress를 지원하는 Home Assistant OS 또는 Supervised 환경.
 - **로컬 빌드**: 독점 바이너리가 포함된 사전 빌드 Docker 이미지는 배포하지 않습니다. 첫 설치 시 Supervisor가 호스트에서 `Dockerfile`로 이미지를 로컬 빌드합니다(보통 1~3분 소요).
 - **계정**: Antigravity 접근 권한이 있는 본인 명의의 **개인 Google 계정**.
@@ -38,7 +38,7 @@ https://github.com/mokiengineer/home-assistant-antigravity
 - **작업 알림 설정**: **⚙ 설정 → 알림**에서 Home Assistant 내부 알림을 실패·중단 시에만(기본값), 모든 작업, 또는 끄기로 즉시 전환할 수 있습니다.
 - **작업 전 백업·Diff 뷰어·파일 보호 훅·설정 검사**: 매 턴 시작 전 `/config` 스냅샷 백업을 자동 생성하고(`secrets.yaml` 제외), 응답 하단 접이식 Diff 뷰어와 원클릭 백업 복원을 제공하며, 모든 승인 모드에서 내장 fail-closed `PreToolUse` 훅(`ha-file-guard`)으로 핵심 HA/앱 파일을 보호하고 YAML 변경 시 `check_config` 검사를 수행합니다.
 - **내장 모범 사례 스킬**: `home-assistant-best-practices` 스킬을 에이전트 스킬 디렉터리에 자동으로 동기화합니다.
-- **앱 내 CLI 업데이트**: Google 공식 Linux `amd64` 릴리스 매니페스트를 주기적으로 확인하며, SHA-512 무결성 검증 업그레이드 및 이전 버전 복구를 지원합니다.
+- **앱 내 CLI 업데이트**: Google 공식 Linux `amd64` / `arm64` 릴리스 매니페스트를 주기적으로 확인하며, SHA-512 무결성 검증 업그레이드 및 이전 버전 복구를 지원합니다.
 - **선택적 SSH 프로필**: 필요 시 검증된 Ed25519 호스트 키 기반 SSH 접속 옵션을 구성할 수 있습니다.
 
 ---

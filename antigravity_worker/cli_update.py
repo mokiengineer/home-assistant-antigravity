@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import tarfile
@@ -16,11 +17,30 @@ from aiohttp import ClientSession, ClientTimeout
 from acp import ACP, ACPError, stop_process
 
 
-MANIFEST = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json"
+ARCH_RELEASE_SPECS = {
+    "amd64": {
+        "manifest": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
+        "url_suffix": r"/linux-x64/cli_linux_x64\.tar\.gz",
+    },
+    "arm64": {
+        "manifest": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json",
+        "url_suffix": r"/linux-arm/cli_linux_arm64\.tar\.gz",
+    },
+}
+MANIFEST = ARCH_RELEASE_SPECS["amd64"]["manifest"]
 MAX_ARCHIVE = 256 * 1024 * 1024
 MAX_BINARY = 512 * 1024 * 1024
 AUTO_CHECK_INITIAL_DELAY = 60
 AUTO_CHECK_INTERVAL = 12 * 3600
+
+
+def detect_arch(machine=None):
+    raw = (platform.machine() if machine is None else str(machine)).strip().lower()
+    if raw in ("x86_64", "amd64"):
+        return "amd64"
+    if raw in ("aarch64", "arm64"):
+        return "arm64"
+    raise ValueError(f"Unsupported architecture: {raw}")
 
 
 def version_tuple(value):
@@ -29,12 +49,13 @@ def version_tuple(value):
     return tuple(map(int, value.split(".")))
 
 
-def release(value):
+def release(value, *, arch=None):
+    spec = ARCH_RELEASE_SPECS[detect_arch(arch)]
     version = value["version"]
     version_tuple(version)
     url = value["url"]
     pattern = (r"https://storage\.googleapis\.com/antigravity-public/antigravity-cli/"
-               + re.escape(version) + r"-[0-9]+/linux-x64/cli_linux_x64\.tar\.gz")
+               + re.escape(version) + r"-[0-9]+" + spec["url_suffix"])
     digest = value["sha512"]
     if not isinstance(url, str) or not re.fullmatch(pattern, url):
         raise ValueError("Invalid release location")
@@ -59,8 +80,11 @@ def extract_binary(archive, destination):
 
 class CLIUpdater:
     def __init__(self, data, bundled_version, apply, idle, lock, notify, *, uid=10001,
-                 check_interval=AUTO_CHECK_INTERVAL, initial_delay=AUTO_CHECK_INITIAL_DELAY):
+                 check_interval=AUTO_CHECK_INTERVAL, initial_delay=AUTO_CHECK_INITIAL_DELAY,
+                 arch=None):
         version_tuple(bundled_version)
+        self.arch = detect_arch(arch)
+        self.manifest = ARCH_RELEASE_SPECS[self.arch]["manifest"]
         self.data = data
         self.directory = data / "cli"
         self.metadata = data / "app/cli-selection.json"
@@ -234,7 +258,7 @@ class CLIUpdater:
         return True
 
     async def check(self, client):
-        async with client.get(MANIFEST, allow_redirects=False, timeout=ClientTimeout(total=30)) as response:
+        async with client.get(self.manifest, allow_redirects=False, timeout=ClientTimeout(total=30)) as response:
             if response.status != 200:
                 raise ValueError("Release feed unavailable")
             data = bytearray()
@@ -242,7 +266,7 @@ class CLIUpdater:
                 data.extend(chunk)
                 if len(data) > 16_384:
                     raise ValueError("Release feed too large")
-            self.latest = release(json.loads(data))
+            self.latest = release(json.loads(data), arch=self.arch)
             self.last_checked_at = datetime.now(timezone.utc).isoformat()
 
     def notify_available_once(self):

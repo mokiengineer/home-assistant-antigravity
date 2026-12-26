@@ -1,3 +1,8 @@
+# 0.2.20
+
+- Added experimental `aarch64` (`arm64`) support in `config.yaml`, multi-arch SHA-512 verification in `Dockerfile`, and architecture-aware release manifest/URL checks in `cli_update.py`.
+- Added native `amd64` + `arm64` GitHub Actions CI (`.github/workflows/ci.yml`) and test suite (`tests/ci_verify.py`) to build the container, probe `agy acp --sandbox`, check `/health`, and run unit/E2E verification on both architectures.
+
 # 0.2.19
 
 - Fixed **Restore before this task** button staying disabled immediately after a turn finished because `diffFor()` read stale `chatBusy`/`workerBusy` flags before `render()` updated them.

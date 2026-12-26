@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""Cross-platform and in-container verification suite for Antigravity for HA.
+
+Host mode (no --in-container):
+  Uses real aiohttp/PyYAML if installed, or minimal stubs so unit tests run on any dev host.
+
+In-container mode (--in-container --expect-machine <x86_64|aarch64>):
+  Requires real aiohttp, real PyYAML, Linux O_NOFOLLOW, and the bundled `agy` binary.
+  Verifies:
+    - platform.machine() matches expected architecture
+    - real `agy --version` and `CLIUpdater.probe()` (`agy acp --sandbox` initialize handshake as uid 10001)
+    - `server.create_app(...)` starts and serves HTTP 200 ok on `/health`
+"""
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+import types
+import zipfile
+
+
+def _install_aiohttp_stub_if_missing(in_container):
+    try:
+        import aiohttp  # noqa: F401
+        return
+    except ImportError:
+        if in_container:
+            raise
+    mod = types.ModuleType("aiohttp")
+
+    class ClientError(Exception):
+        pass
+
+    class ClientSession:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    class ClientTimeout:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    class _HTTPException(Exception):
+        pass
+
+    web = types.SimpleNamespace(
+        HTTPBadRequest=_HTTPException,
+        HTTPForbidden=_HTTPException,
+        HTTPNotFound=_HTTPException,
+        HTTPBadGateway=_HTTPException,
+        HTTPConflict=_HTTPException,
+        HTTPRequestEntityTooLarge=_HTTPException,
+        RequestKey=lambda name, typ: (name, typ),
+        Response=lambda **kw: kw,
+        json_response=lambda data, **kw: {"json": data, **kw},
+        Application=object,
+        AppRunner=object,
+        UnixSite=object,
+        middleware=lambda fn: fn,
+    )
+    mod.ClientError = ClientError
+    mod.ClientSession = ClientSession
+    mod.ClientTimeout = ClientTimeout
+    mod.web = web
+    sys.modules["aiohttp"] = mod
+
+
+def test_cli_update_arches(cli_update):
+    assert cli_update.detect_arch("x86_64") == "amd64"
+    assert cli_update.detect_arch("AMD64") == "amd64"
+    assert cli_update.detect_arch("aarch64") == "arm64"
+    assert cli_update.detect_arch("arm64") == "arm64"
+    try:
+        cli_update.detect_arch("riscv64")
+        raise AssertionError("Expected ValueError for unsupported arch")
+    except ValueError:
+        pass
+
+    amd64_digest = "a" * 128
+    arm64_digest = "b" * 128
+    amd64_rel = {
+        "version": "1.6.4",
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz",
+        "sha512": amd64_digest,
+    }
+    arm64_rel = {
+        "version": "1.6.4",
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-arm/cli_linux_arm64.tar.gz",
+        "sha512": arm64_digest,
+    }
+    assert cli_update.release(amd64_rel, arch="amd64")["sha512"] == amd64_digest
+    assert cli_update.release(arm64_rel, arch="arm64")["sha512"] == arm64_digest
+
+    # Reject cross-architecture URLs
+    for rel, wrong_arch in ((amd64_rel, "arm64"), (arm64_rel, "amd64")):
+        try:
+            cli_update.release(rel, arch=wrong_arch)
+            raise AssertionError(f"Expected ValueError for {wrong_arch} with mismatched URL")
+        except ValueError:
+            pass
+
+    # Reject bad digest
+    try:
+        cli_update.release({**arm64_rel, "sha512": "xyz"}, arch="arm64")
+        raise AssertionError("Expected ValueError for bad digest")
+    except ValueError:
+        pass
+
+    print("PASS: cli_update architecture detection & release validation")
+
+
+def test_connections(connections):
+    assert connections.load_external_mcp_servers({}) == []
+    assert connections.load_external_mcp_servers({"mcp_servers": []}) == []
+    assert connections.load_external_mcp_servers({"mcp_servers": "bad"}) == []
+
+    # Nested mcp.servers takes priority and must not fall back to stale mcp_servers
+    assert connections.load_external_mcp_servers({
+        "mcp": {"servers": [{"name": "ha-mcp", "url": "http://a0d7b954-ha-mcp:9583/private_abc"}]},
+        "mcp_servers": [{"name": "stale", "url": "https://example.com/stale"}],
+    }) == [{"name": "ha-mcp", "url": "http://a0d7b954-ha-mcp:9583/private_abc", "bearer_token": ""}]
+    assert connections.load_external_mcp_servers({
+        "mcp": {"servers": []},
+        "mcp_servers": [{"name": "stale", "url": "https://example.com/stale"}],
+    }) == []
+    assert connections.load_external_mcp_servers({
+        "mcp": {},
+        "mcp_servers": [{"name": "stale", "url": "https://example.com/stale"}],
+    }) == []
+
+    # Legacy flat fallback + no secret leakage in logs
+    logs = []
+    handler = logging.Handler()
+    handler.emit = lambda record: logs.append(record.getMessage())
+    connections.LOGGER.addHandler(handler)
+    connections.LOGGER.setLevel(logging.WARNING)
+    secret_url = "https://example.com/SUPER_SECRET_PATH_999"
+    secret_tok = "SUPER_SECRET_TOKEN_888"
+    try:
+        bad = connections.load_external_mcp_servers({
+            "mcp_servers": [
+                "not-a-dict",
+                {"name": "ha-native", "url": secret_url},
+                {"name": "HA-NATIVE", "url": secret_url},
+                {"name": "dup", "url": "https://example.com/ok"},
+                {"name": "DUP", "url": secret_url},
+                {"name": "sup", "url": "http://supervisor/core/api/mcp"},
+                {"name": "sup_ip", "url": "http://172.30.32.2:9124/api"},
+                {"name": "ctrl_tok", "url": "https://example.com/ok", "bearer_token": f"{secret_tok}\r\nX: 1"},
+            ]
+        })
+    finally:
+        connections.LOGGER.removeHandler(handler)
+    assert len(bad) == 1 and bad[0]["name"] == "dup"
+    joined = "\n".join(logs)
+    assert "SUPER_SECRET_PATH_999" not in joined and "SUPER_SECRET_TOKEN_888" not in joined
+
+    # SSH nested + legacy fallback
+    assert connections.resolve_ssh_options({
+        "ssh": {"host": " ha.local ", "port": 2222, "user": " ha ", "host_key": " ssh-ed25519 AAAA "}
+    }) == ("ha.local", 2222, "ha", "ssh-ed25519 AAAA")
+    assert connections.resolve_ssh_options({
+        "ssh": {},
+        "ssh_host": "stale.local",
+        "ssh_port": 9999,
+        "ssh_user": "stale",
+        "ssh_host_key": "ssh-ed25519 STALE",
+    }) == ("", 22, "root", "")
+    assert connections.resolve_ssh_options({
+        "ssh_host": "legacy.local",
+        "ssh_port": 2022,
+        "ssh_user": "admin",
+        "ssh_host_key": "ssh-ed25519 CCCC",
+    }) == ("legacy.local", 2022, "admin", "ssh-ed25519 CCCC")
+
+    # SSE JSON-RPC parsing
+    sse = (
+        'event: message\r\n'
+        'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\r\n\r\n'
+        'event: message\r\n'
+        'data: {"jsonrpc":"2.0","id":2,\r\n'
+        'data: "result":{"tools":[]}}\r\n\r\n'
+    )
+    assert connections.parse_sse_jsonrpc(sse, 2) == {"jsonrpc": "2.0", "id": 2, "result": {"tools": []}}
+    assert connections.parse_sse_jsonrpc('data:{"jsonrpc":"2.0","id":0,"result":{"zero":true}}\n\n', 0)["result"] == {"zero": True}
+    assert connections.parse_sse_jsonrpc(sse, 99) is None
+
+    # Session ID & redirect helpers
+    assert connections._valid_session_id("abc-123_session") == "abc-123_session"
+    assert connections._valid_session_id("has space") == ""
+    assert connections._same_origin_redirect("http://a0d7b954-ha-mcp:9583/mcp", "/mcp/") == "http://a0d7b954-ha-mcp:9583/mcp/"
+    assert connections._same_origin_redirect("https://example.com/mcp", "https://evil.example/mcp/") == ""
+    print("PASS: connections (MCP, SSH, SSE, session/redirect)")
+
+
+def test_ha_file_guard(ha_file_guard, worker_dir):
+    denied = [
+        {"toolCall": {"name": "write_file", "args": {"Path": "/config/.storage/auth"}}, "cwd": "/"},
+        {"toolCall": {"name": "edit_file", "args": {"Path": "/config/secrets.yaml"}}, "cwd": "/"},
+        {"toolCall": {"name": "write_file", "args": {"Path": "/config/home-assistant_v2.db-wal"}}, "cwd": "/"},
+        {"toolCall": {"name": "write_file", "args": {"Path": "/data/agent/.gemini/config/hooks.json"}}, "cwd": "/"},
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "cd /config && rm -rf .storage"}}, "cwd": "/data/workspaces/c1"},
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "rm /config/configuration.yaml"}}, "cwd": "/"},
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "echo x >> /config/secrets.yaml"}}, "cwd": "/"},
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf /config/packages/*"}}, "cwd": "/"},
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "find /config -delete"}}, "cwd": "/"},
+    ]
+    allowed = [
+        {"toolCall": {"name": "edit_file", "args": {"Path": "/config/configuration.yaml"}}, "cwd": "/"},
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "ls -la /config/.storage"}}, "cwd": "/"},
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "cat /config/configuration.yaml > /tmp/copy.yaml"}}, "cwd": "/"},
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "rm /config/packages/temp_test.yaml"}}, "cwd": "/"},
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "mv /config/configuration.yaml.tmp /config/configuration.yaml"}}, "cwd": "/"},
+    ]
+    for case in denied:
+        assert ha_file_guard.evaluate_payload(case)["decision"] == "deny", f"Expected DENY: {case}"
+    for case in allowed:
+        assert ha_file_guard.evaluate_payload(case)["decision"] == "allow", f"Expected ALLOW: {case}"
+
+    guard_script = worker_dir / "ha_file_guard.py"
+    proc = subprocess.run(
+        [sys.executable, str(guard_script)],
+        input="{not valid json",
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert json.loads(proc.stdout)["decision"] == "deny"
+    print("PASS: ha_file_guard (blocked/allowed + fail-closed subprocess)")
+
+
+def test_ha_worker_and_server(ha_worker, server):
+    assert ha_worker.is_tracked_relpath("configuration.yaml") is True
+    assert ha_worker.is_tracked_relpath(".storage/lovelace.tablet") is True
+    assert ha_worker.is_tracked_relpath("secrets.yaml") is False
+    assert ha_worker.is_tracked_relpath(".storage/auth") is False
+    assert ha_worker.is_tracked_relpath("../escape.yaml") is False
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "config"
+        backups = Path(tmp) / "backups"
+        (root / "packages").mkdir(parents=True)
+        (root / ".storage").mkdir(parents=True)
+        orig_cfg = "homeassistant:\n  name: Home\n"
+        (root / "configuration.yaml").write_text(orig_cfg, encoding="utf-8")
+        (root / "packages" / "old.yaml").write_text("light: []\n", encoding="utf-8")
+        (root / "secrets.yaml").write_text("token: KEEP_ME\n", encoding="utf-8")
+        (root / ".storage" / "auth").write_text("{}\n", encoding="utf-8")
+
+        old_root, old_backups = ha_worker.ROOT, ha_worker.BACKUPS
+        ha_worker.ROOT = root
+        ha_worker.BACKUPS = backups
+        try:
+            before, backup_path = ha_worker.snapshot(1)
+            (root / "configuration.yaml").write_text("homeassistant:\n  name: Updated\n", encoding="utf-8")
+            (root / "packages" / "new.yaml").write_text("sensor: []\n", encoding="utf-8")
+            (root / "packages" / "old.yaml").unlink()
+            after = ha_worker.inventory()
+            changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+            diff_data = ha_worker.build_diff(backup_path, before, after, changed)
+            assert diff_data["total"] == 3 and "KEEP_ME" not in json.dumps(diff_data)
+
+            res = ha_worker.restore_backup(1)
+            assert res["restored"] == 2 and res["removed"] == 1
+            assert (root / "configuration.yaml").read_text(encoding="utf-8") == orig_cfg
+            assert (root / "packages" / "old.yaml").is_file()
+            assert not (root / "packages" / "new.yaml").exists()
+            assert (backups / res["safety_backup"]).is_file()
+
+            bad_zip = backups / "turn-000000000002.zip"
+            with zipfile.ZipFile(bad_zip, "w") as z:
+                z.writestr("secrets.yaml", "evil")
+            try:
+                ha_worker.restore_backup(2)
+                raise AssertionError("Expected ValueError for disallowed archive entry")
+            except ValueError:
+                pass
+        finally:
+            ha_worker.ROOT = old_root
+            ha_worker.BACKUPS = old_backups
+
+        # Worker notifications, orchestrator options, hooks registration
+        data = Path(tmp) / "data"
+        (data / "app").mkdir(parents=True)
+        (data / "agent").mkdir(parents=True)
+        w = server.Worker(data, ("echo",), {}, None)
+        try:
+            assert w.notification_mode() == "errors"
+            assert w.should_notify_turn("completed") is False
+            assert w.should_notify_turn("failed") is True
+            w.ensure_hooks_config()
+            hooks = json.loads((data / "agent/.gemini/config/hooks.json").read_text(encoding="utf-8"))
+            assert hooks["ha-file-guard"] == server.HA_FILE_GUARD_HOOK
+            w.sync_cli_orchestrator_settings("Gemini Neon (XHigh)", "Gemini Helium (Low)")
+            settings = json.loads((data / "agent/.gemini/antigravity-cli/settings.json").read_text(encoding="utf-8"))
+            assert settings["orchestrator"] == {
+                "planner": "Gemini Neon (XHigh)",
+                "executor": "Gemini Helium (Low)",
+            }
+        finally:
+            w.db.close()
+
+    print("PASS: ha_worker (snapshot/diff/restore) & server (notifications/hooks/orchestrator)")
+
+
+def test_config_i18n_and_versions(worker_dir, server):
+    config_text = (worker_dir / "config.yaml").read_text(encoding="utf-8")
+    assert 'version: "0.2.20"' in config_text
+    assert "- amd64" in config_text and "- aarch64" in config_text
+    assert server.VERSION == "0.2.20"
+    assert 'version="0.2.20"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
+    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.20")
+
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        cfg = yaml.safe_load(config_text)
+        assert cfg["version"] == "0.2.20"
+        assert "amd64" in cfg["arch"] and "aarch64" in cfg["arch"]
+        assert "mcp" in cfg["options"] and "ssh" in cfg["options"]
+        for name in ("en.yaml", "ko.yaml"):
+            tr = yaml.safe_load((worker_dir / "translations" / name).read_text(encoding="utf-8"))
+            assert "mcp" in tr["configuration"] and "ssh" in tr["configuration"]
+        print("PASS: real PyYAML parsing of config.yaml and translations")
+    else:
+        print("SKIP: PyYAML not installed on host")
+
+    i18n_text = (worker_dir / "web/assets/i18n.js").read_text(encoding="utf-8")
+    ko_block = re.search(r"ko:\s*\{(.*?)\n  \},", i18n_text, re.S).group(1)
+    en_block = re.search(r"en:\s*\{(.*?)\n  \},", i18n_text, re.S).group(1)
+    ko_keys = set(re.findall(r'"([^"]+)":\s*"', ko_block))
+    en_keys = set(re.findall(r'"([^"]+)":\s*"', en_block))
+    assert ko_keys == en_keys, f"i18n mismatch: {ko_keys ^ en_keys}"
+
+    html = (worker_dir / "web/index.html").read_text(encoding="utf-8")
+    html_keys = set(re.findall(r'data-i18n(?:-[a-z]+)?="([^"]+)"', html))
+    assert not (html_keys - ko_keys), f"Missing HTML i18n keys: {html_keys - ko_keys}"
+
+    js = (worker_dir / "web/assets/chat.js").read_text(encoding="utf-8")
+    js_keys = set(re.findall(r'\bt\("([^"]+)"(?=\s*[,)])', js))
+    assert not (js_keys - ko_keys), f"Missing JS i18n keys: {js_keys - ko_keys}"
+    print(f"PASS: config, versions, and i18n ({len(ko_keys)} keys)")
+
+
+async def test_in_container_live(expect_machine, cli_update, server):
+    actual_machine = platform.machine()
+    assert actual_machine == expect_machine, f"Expected machine {expect_machine}, got {actual_machine}"
+    bundled_ver = os.environ["AGY_VERSION"]
+    ver_out = subprocess.check_output(["/usr/local/bin/agy", "--version"], text=True).strip()
+    assert bundled_ver in ver_out, f"Expected {bundled_ver} in {ver_out}"
+    print(f"PASS: container arch={actual_machine}, agy={ver_out}")
+
+    # Test real CLIUpdater.probe() (agy acp --sandbox initialize handshake as uid 10001)
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp)
+        os.chmod(data, 0o755)
+        cli_dir = data / "cli"
+        cli_dir.mkdir(mode=0o755)
+        (data / "app").mkdir(mode=0o700)
+        updater = cli_update.CLIUpdater(
+            data, bundled_ver, lambda *_: None, lambda: True, asyncio.Lock(), lambda *_: None,
+        )
+        assert updater.arch == ("arm64" if expect_machine == "aarch64" else "amd64")
+        await updater.probe(Path("/usr/local/bin/agy"), bundled_ver)
+        print(f"PASS: real agy acp --sandbox probe ({updater.arch})")
+
+    # Test real aiohttp server startup and /health endpoint
+    from aiohttp import ClientSession, web
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp)
+        (data / "app").mkdir(mode=0o700)
+        (data / "agent").mkdir(mode=0o700)
+        (data / "workspaces").mkdir(mode=0o711)
+        app = server.create_app(data, ("/usr/local/bin/agy", "acp"), agent_uid=10001)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        try:
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            port = site._server.sockets[0].getsockname()[1]
+            async with ClientSession() as client:
+                async with client.get(f"http://127.0.0.1:{port}/health") as resp:
+                    body = await resp.text()
+                    assert resp.status == 200 and body == "ok", f"Unexpected /health: {resp.status} {body!r}"
+        finally:
+            await runner.cleanup()
+    print("PASS: aiohttp server /health returned 200 ok")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--in-container", action="store_true")
+    parser.add_argument("--expect-machine", default="")
+    parser.add_argument("--worker-dir", default="")
+    args = parser.parse_args()
+
+    repo_root = Path(__file__).resolve().parent.parent
+    worker_dir = Path(args.worker_dir) if args.worker_dir else (repo_root / "antigravity_worker")
+    code_dir = Path("/opt/antigravity") if args.in_container else worker_dir
+    sys.path.insert(0, str(code_dir))
+
+    _install_aiohttp_stub_if_missing(args.in_container)
+
+    import cli_update
+    import connections
+    import ha_file_guard
+    import ha_worker
+    import server
+
+    test_cli_update_arches(cli_update)
+    test_connections(connections)
+    test_ha_file_guard(ha_file_guard, code_dir)
+    test_ha_worker_and_server(ha_worker, server)
+    test_config_i18n_and_versions(worker_dir, server)
+
+    if args.in_container:
+        asyncio.run(test_in_container_live(args.expect_machine, cli_update, server))
+
+    print("ALL CI CHECKS PASSED")
+
+
+if __name__ == "__main__":
+    main()

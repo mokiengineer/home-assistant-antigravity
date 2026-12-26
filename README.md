@@ -24,7 +24,7 @@ https://github.com/mokiengineer/home-assistant-antigravity
 
 ## Requirements
 
-- **Architecture**: `amd64` (`x86_64`) only. (`aarch64` / Raspberry Pi / HA Green is not yet tested or enabled.)
+- **Architecture**: `amd64` (`x86_64`) and `aarch64` (`arm64`, experimental — CI-verified on native GitHub Actions ARM64 runners; real HA OS device feedback is welcome).
 - **Home Assistant**: Home Assistant OS or Supervised with Supervisor Ingress enabled.
 - **Local Build**: No prebuilt Docker image containing proprietary binaries is distributed. Supervisor builds the image locally on your HA host using `Dockerfile` (typically 1–3 minutes on first install).
 - **Account**: Your own **personal Google account** with Antigravity access.
@@ -38,7 +38,7 @@ https://github.com/mokiengineer/home-assistant-antigravity
 - **Configurable Task Notifications**: Choose whether Home Assistant persistent notifications are sent for failures/interruptions only (default), all tasks, or turned off directly from **⚙ Settings → Notifications**.
 - **Pre-turn Backup, Diff Viewer, File Guard & Config Check**: Automatically snapshots `/config` before each turn (excluding `secrets.yaml`), displays collapsible per-turn diffs with one-click backup restore, enforces a built-in fail-closed `PreToolUse` hook (`ha-file-guard`) to protect critical HA/app files across all approval modes, and runs `check_config` when YAML files change.
 - **Bundled Best-Practices Skill**: Syncs `home-assistant-best-practices` into the agent skill directory automatically.
-- **In-App CLI Updates**: Periodically checks Google's official Linux `amd64` release manifest and supports verified SHA-512 upgrades and rollback.
+- **In-App CLI Updates**: Periodically checks Google's official Linux `amd64` / `arm64` release manifest and supports verified SHA-512 upgrades and rollback.
 - **Optional SSH Profile**: Optional app configuration for verified Ed25519 SSH access when needed.
 
 ---

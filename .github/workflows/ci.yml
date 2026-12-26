@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build & Verify (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            machine: x86_64
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            machine: aarch64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build container image (${{ matrix.arch }})
+        run: docker build -t antigravity-worker:ci antigravity_worker
+
+      - name: Run in-container verification (${{ matrix.arch }})
+        run: |
+          docker run --rm \
+            --security-opt apparmor=unconfined \
+            -v "$PWD/tests:/tests:ro" \
+            -v "$PWD/antigravity_worker:/repo_worker:ro" \
+            --entrypoint /usr/local/bin/python \
+            antigravity-worker:ci \
+            /tests/ci_verify.py \
+            --in-container \
+            --expect-machine "${{ matrix.machine }}" \
+            --worker-dir /repo_worker
