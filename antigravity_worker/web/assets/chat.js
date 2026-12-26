@@ -253,7 +253,7 @@ function checkLabel(verdict) {
   return Object.hasOwn(keys, verdict) ? t(keys[verdict]) : t("diff.checkUnavailable");
 }
 
-function diffFor(turn) {
+function diffFor(turn, isBusy = chatBusy || workerBusy) {
   const changes = turn.changes;
   const files = Array.isArray(changes?.files) ? changes.files : [];
   const totalAdded = files.reduce((sum, f) => sum + (f.added || 0), 0);
@@ -293,7 +293,7 @@ function diffFor(turn) {
     restoreBtn.type = "button";
     restoreBtn.className = "diff-restore-btn";
     restoreBtn.textContent = restoringTurn === turn.id ? t("diff.restoring") : t("diff.restore");
-    restoreBtn.disabled = chatBusy || workerBusy || restoringTurn !== null;
+    restoreBtn.disabled = isBusy || restoringTurn !== null;
     restoreBtn.onclick = async () => {
       if (!window.confirm(t("diff.restoreConfirm", { backup: changes.backup }))) return;
       const chat = activeChat;
@@ -420,6 +420,8 @@ function render(state) {
     }
     if (lastUsage?.groups?.length && byId("usage").open) renderUsage(lastUsage);
   }
+  const busy = ["queued", "running", "cancelling"].includes(state.turns.at(-1)?.status);
+  const nextWorkerBusy = typeof state.worker_busy === "boolean" ? (state.worker_busy || busy) : workerBusy;
   const nearBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 50;
   if (!activeChat && !state.turns.length) {
     renderEmptyChat();
@@ -460,13 +462,12 @@ function render(state) {
         copy.onclick = report(() => copyWithFeedback(copy, turn.reply));
         item.append(reply, copy);
       }
-      if (turn.changes?.files?.length) item.append(diffFor(turn));
+      if (turn.changes?.files?.length) item.append(diffFor(turn, busy || nextWorkerBusy));
       item.append(status);
       return item;
     }));
   }
   if (nearBottom) messages.scrollTop = messages.scrollHeight;
-  const busy = ["queued", "running", "cancelling"].includes(state.turns.at(-1)?.status);
   const finished = chatBusy && !busy && state.turns.length > 0;
   const latest = state.turns.at(-1);
   byId("chat-meta").textContent = latest ? [
@@ -481,7 +482,6 @@ function render(state) {
   chatBusy = busy;
   let workerFinished = false;
   if (typeof state.worker_busy === "boolean") {
-    const nextWorkerBusy = state.worker_busy || busy;
     workerFinished = workerBusy && !nextWorkerBusy;
     workerBusy = nextWorkerBusy;
   }
@@ -685,6 +685,9 @@ function setSettingsDisabled() {
   }
   for (const id of allSettingKeys) {
     byId(id).disabled = sending || settingsPending || chatBusy || workerBusy || settingsDeferred || byId(id).options?.length === 0;
+  }
+  for (const btn of document.querySelectorAll(".diff-restore-btn")) {
+    btn.disabled = sending || chatBusy || workerBusy || restoringTurn !== null;
   }
 }
 

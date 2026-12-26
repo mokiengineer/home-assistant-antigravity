@@ -647,7 +647,7 @@ async def native_stdio(route="/native", label="HA native MCP"):
             print(json.dumps(result, ensure_ascii=False), flush=True)
 
 
-async def probe_native(worker, version="0.2.18"):
+async def probe_native(worker, version="0.2.19"):
     """Check the same unprivileged transport as the CLI, without invoking a tool."""
     proc = await asyncio.create_subprocess_exec(
         "/usr/local/bin/python", "/opt/antigravity/connections.py", "native-mcp",
@@ -672,7 +672,7 @@ async def probe_native(worker, version="0.2.18"):
             await proc.wait()
 
 
-async def probe_external(worker, name, version="0.2.18"):
+async def probe_external(worker, name, version="0.2.19"):
     """Check an external MCP broker relay without invoking any tool or logging secrets."""
     proc = await asyncio.create_subprocess_exec(
         "/usr/local/bin/python", "/opt/antigravity/connections.py", "external-mcp", name,

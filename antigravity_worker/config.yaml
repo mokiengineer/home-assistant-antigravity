@@ -1,6 +1,6 @@
 name: Antigravity for HA
 description: Unofficial Google Antigravity CLI assistant for Home Assistant
-version: "0.2.18"
+version: "0.2.19"
 slug: antigravity_worker
 url: https://github.com/mokiengineer/home-assistant-antigravity
 arch:

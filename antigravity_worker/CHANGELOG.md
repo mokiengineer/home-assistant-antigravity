@@ -1,3 +1,7 @@
+# 0.2.19
+
+- Fixed **Restore pre-turn backup** button staying disabled immediately after a turn finished because `diffFor()` read stale `chatBusy`/`workerBusy` flags before `render()` updated them.
+
 # 0.2.18
 
 - Added a collapsible per-turn **Changes (Diff)** viewer showing added, modified, and deleted `/config` files with colorized unified diff output (excluding `secrets.yaml` and non-lovelace `.storage/` files).
