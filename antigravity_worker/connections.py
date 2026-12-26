@@ -39,7 +39,11 @@ def load_external_mcp_servers(options=None):
     raw_options = app_options() if options is None else options
     if not isinstance(raw_options, dict):
         return []
-    entries = raw_options.get("mcp_servers")
+    mcp_section = raw_options.get("mcp")
+    if isinstance(mcp_section, dict):
+        entries = mcp_section.get("servers")
+    else:
+        entries = raw_options.get("mcp_servers")
     if not entries:
         return []
     if not isinstance(entries, list):
@@ -741,12 +745,37 @@ def native_broker(token, worker, external_servers=()):
     return lifecycle
 
 
+def resolve_ssh_options(options=None):
+    raw = app_options() if options is None else options
+    if not isinstance(raw, dict):
+        return "", 22, "root", ""
+    ssh_section = raw.get("ssh")
+    if isinstance(ssh_section, dict):
+        raw_host = ssh_section.get("host")
+        raw_port = ssh_section.get("port")
+        raw_user = ssh_section.get("user")
+        raw_key = ssh_section.get("host_key")
+    else:
+        raw_host = raw.get("ssh_host")
+        raw_port = raw.get("ssh_port")
+        raw_user = raw.get("ssh_user")
+        raw_key = raw.get("ssh_host_key")
+    host = raw_host.strip() if isinstance(raw_host, str) else ""
+    port = 22 if raw_port is None else raw_port
+    if raw_user is None:
+        user = "root"
+    elif isinstance(raw_user, str):
+        user = raw_user.strip() or "root"
+    else:
+        user = ""
+    public_host_key = raw_key.strip() if isinstance(raw_key, str) else ""
+    return host, port, user, public_host_key
+
+
 def configure_ssh():
-    options = app_options()
-    host, public_host_key = options.get("ssh_host", ""), options.get("ssh_host_key", "")
+    host, port, user, public_host_key = resolve_ssh_options()
     if not host and not public_host_key:
         return
-    port, user = options.get("ssh_port", 22), options.get("ssh_user", "root")
     if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", host)
             or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,31}", user)
             or type(port) is not int or not 1 <= port <= 65535

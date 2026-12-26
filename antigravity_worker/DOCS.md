@@ -24,7 +24,7 @@ Conversation history is stored in `/data/app`, the CLI environment is stored in 
 ## Home Assistant Integration & Safeguards
 
 - **Official HA MCP (`ha-native`)**: Uses only Home Assistant's built-in MCP server (`/api/mcp`) and follows the tool exposure and read-only policies configured in **Settings → System → AI**. In **Full access** mode, exposed management tools and device controls are auto-approved; in other modes, each call requires confirmation.
-- **External MCP servers (`mcp_servers`)**: Optionally connect additional Streamable HTTP MCP servers (such as `ha-mcp`) through the app's isolated Unix socket broker instead of creating `mcp_config.json` manually. Secret URLs and optional bearer tokens remain outside the agent process, and tool calls follow the same per-chat approval mode as `ha-native`.
+- **External MCP servers (`mcp.servers`)**: Optionally connect additional Streamable HTTP MCP servers (such as `ha-mcp`) through the app's isolated Unix socket broker instead of creating `mcp_config.json` manually. Secret URLs and optional bearer tokens remain outside the agent process, and tool calls follow the same per-chat approval mode as `ha-native`.
 - **Backups & Config Check**: Any task that may modify `/config` automatically creates a snapshot backup before running, and runs `check_config` after completion whenever YAML files change.
 - **Notifications & Titles**: Configure task persistent notifications under **⚙ Settings → Notifications** (`Failures & interruptions only` [default], `All tasks`, or `Off`). Changes take effect immediately without restarting the app, and CLI update notifications remain enabled separately. Persistent notifications show `Antigravity task completed` / `failed` / `interrupted`, a summary, and a `Task:` ID. New chats are automatically renamed with a concise summary title on the first reply, while manually renamed titles are preserved. Persistent notifications are visible to all HA users, so do not include sensitive information in prompts. There are no execution or approval timeouts, and tasks interrupted by an app restart or disconnection are not retried automatically to prevent duplicate execution.
 
@@ -41,13 +41,14 @@ The app periodically checks Google's official CLI releases in the background and
 
 Configure the following options in Home Assistant under the app's **Configuration** tab:
 
-- **SSH host / SSH port / SSH user / SSH host key (Ed25519)** (`ssh_host`, `ssh_port`, `ssh_user`, `ssh_host_key`): Optional settings for remote SSH access. When the app starts, its dedicated **HA SSH public key** is printed in the app logs. Register that public key on the target SSH server and connect using `ssh -F /data/agent/.ssh/ha_config ha-terminal`. To revoke access, remove the public key from the SSH server.
-- **External MCP servers** (`mcp_servers`): Optional list of Streamable HTTP MCP servers relayed through the app broker (up to 10 entries; `ha-native` is reserved and already connected automatically). Each entry accepts `name`, `url` (HTTP/HTTPS, including internal Docker hostnames), and optional `bearer_token`. Secret URLs and tokens are never passed to the agent process or logged. Leave `bearer_token` empty for servers that embed their secret in the URL path (such as `ha-mcp`):
+- **External MCP servers (optional)** (`mcp.servers`): Optional list of Streamable HTTP MCP servers relayed through the app broker (up to 10 entries; `ha-native` is reserved and already connected automatically). Each entry accepts `name`, `url` (HTTP/HTTPS, including internal Docker hostnames), and optional `bearer_token`. Secret URLs and tokens are never passed to the agent process or logged. Leave `bearer_token` empty for servers that embed their secret in the URL path (such as `ha-mcp`):
 
   ```yaml
-  mcp_servers:
-    - name: ha-mcp
-      url: "http://<ha-mcp-host>:<port>/<secret-path>"
+  mcp:
+    servers:
+      - name: ha-mcp
+        url: "http://<ha-mcp-host>:<port>/<secret-path>"
   ```
 
-  Restart the app after changing `mcp_servers`.
+  Restart the app after changing `mcp.servers`.
+- **SSH remote access (optional)** (`ssh.host`, `ssh.port`, `ssh.user`, `ssh.host_key`): Optional settings for remote SSH access. When the app starts, its dedicated **HA SSH public key** is printed in the app logs. Register that public key on the target SSH server and connect using `ssh -F /data/agent/.ssh/ha_config ha-terminal`. To revoke access, remove the public key from the SSH server.

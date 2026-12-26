@@ -1,26 +1,42 @@
 configuration:
-  ssh_host:
-    name: SSH host
-    description: SSH server hostname or address for remote terminal access. Leave empty to disable SSH setup.
-  ssh_port:
-    name: SSH port
-    description: Port number for the SSH server. Defaults to 22.
-  ssh_user:
-    name: SSH user
-    description: Username for the SSH connection. Defaults to root.
-  ssh_host_key:
-    name: SSH host key (Ed25519)
-    description: Verified Ed25519 public host key of the SSH server. Required with host, port, and user to enable SSH.
-  mcp_servers:
-    name: External MCP servers
-    description: Optional Streamable HTTP MCP servers (such as ha-mcp) relayed through the isolated app broker. Home Assistant's built-in /api/mcp (ha-native) is connected automatically and does not need to be added here.
+  mcp:
+    name: External MCP servers (optional)
+    description: >-
+      Home Assistant's built-in MCP server (/api/mcp, ha-native) is connected automatically with no setup required.
+      Only add entries here for extra Streamable HTTP MCP servers such as ha-mcp.
+      Secret URLs and bearer tokens stay inside the app broker and are never exposed to the agent process.
+      Restart the app after saving changes.
     fields:
-      name:
-        name: Server name
-        description: Unique identifier (letters, numbers, hyphens, underscores; ha-native is reserved).
-      url:
-        name: Server URL
-        description: HTTP or HTTPS Streamable HTTP MCP endpoint URL (internal Docker hostnames are supported). Secret URLs are kept out of the agent process.
-      bearer_token:
-        name: Bearer token (optional)
-        description: Optional Authorization Bearer token sent only by the app broker. Leave empty when the URL itself carries the secret path or no token is required.
+      servers:
+        name: Server list
+        description: Up to 10 external MCP servers can be configured.
+        fields:
+          name:
+            name: Server name
+            description: "Unique identifier (letters, numbers, hyphens, underscores; ha-native is reserved). Example: ha-mcp"
+          url:
+            name: Server URL
+            description: "HTTP or HTTPS endpoint URL (internal Docker hostnames are supported). Example: http://a0d7b954-ha-mcp:9583/<secret-path>"
+          bearer_token:
+            name: Bearer token (optional)
+            description: Optional token sent in the Authorization Bearer header. Leave empty if the URL itself contains the secret path or no token is needed.
+  ssh:
+    name: SSH remote access (optional)
+    description: >-
+      Configure only if the agent needs remote terminal access over SSH.
+      After entering the host and host key and restarting the app, its dedicated 'HA SSH public key' is printed in the app logs.
+      Register that public key in authorized_keys on the target SSH server to enable access.
+      Leave host and host key empty to keep SSH disabled.
+    fields:
+      host:
+        name: SSH host
+        description: Hostname or address of the SSH server. Leave empty to disable SSH setup.
+      port:
+        name: SSH port
+        description: SSH server port number (defaults to 22).
+      user:
+        name: SSH user
+        description: Username for the SSH connection (defaults to root).
+      host_key:
+        name: SSH host key (Ed25519)
+        description: "Verified Ed25519 public host key of the SSH server. Example: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5..."

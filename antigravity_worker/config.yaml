@@ -21,17 +21,21 @@ map:
 backup_exclude:
   - agent/.ssh
 options:
-  ssh_host: ""
-  ssh_port: 22
-  ssh_user: root
-  ssh_host_key: ""
-  mcp_servers: []
+  mcp:
+    servers: []
+  ssh:
+    host: ""
+    port: 22
+    user: root
+    host_key: ""
 schema:
-  ssh_host: str
-  ssh_port: port
-  ssh_user: str
-  ssh_host_key: str
-  mcp_servers:
-    - name: str
-      url: str
-      bearer_token: password?
+  mcp:
+    servers:
+      - name: str
+        url: str
+        bearer_token: password?
+  ssh:
+    host: str?
+    port: port?
+    user: str?
+    host_key: str?
