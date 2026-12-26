@@ -27,7 +27,7 @@ jobs:
             machine: aarch64
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build container image (${{ matrix.arch }})
         run: docker build -t antigravity-worker:ci antigravity_worker
