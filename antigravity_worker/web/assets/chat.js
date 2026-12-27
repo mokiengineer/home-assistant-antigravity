@@ -395,6 +395,88 @@ function diffFor(turn, isBusy = chatBusy || workerBusy) {
   return details;
 }
 
+const VERIFICATION_HOSTS = new Set(["accounts.google.com", "myaccount.google.com", "g.co"]);
+const AGE_VERIFICATION_URL = "https://myaccount.google.com/age-verification";
+
+function safeVerificationUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.trim();
+  if (!cleaned || cleaned.length > 2048) return "";
+  try {
+    const url = new URL(cleaned);
+    if (
+      url.protocol !== "https:"
+      || url.username
+      || url.password
+      || url.port
+      || !VERIFICATION_HOSTS.has(url.hostname.toLowerCase())
+    ) {
+      return "";
+    }
+    return url.href;
+  } catch {
+    return "";
+  }
+}
+
+function buildVerificationCard(rawUrl, { showAccountButton = false } = {}) {
+  const safeUrl = safeVerificationUrl(rawUrl);
+  const card = document.createElement("div");
+  card.className = "turn-verification";
+  card.setAttribute("role", "alert");
+
+  const heading = document.createElement("strong");
+  heading.className = "verify-title";
+  heading.textContent = t("verification.title");
+
+  const desc = document.createElement("p");
+  desc.className = "verify-desc";
+  desc.textContent = t("verification.desc");
+
+  const actions = document.createElement("div");
+  actions.className = "button-row verify-actions";
+  if (safeUrl) {
+    const verifyLink = document.createElement("a");
+    verifyLink.className = "verify-link-btn primary";
+    verifyLink.href = safeUrl;
+    verifyLink.target = "_blank";
+    verifyLink.rel = "noopener noreferrer";
+    verifyLink.textContent = t("verification.openLink");
+    actions.append(verifyLink);
+  }
+  const ageLink = document.createElement("a");
+  ageLink.className = "verify-link-btn";
+  ageLink.href = AGE_VERIFICATION_URL;
+  ageLink.target = "_blank";
+  ageLink.rel = "noopener noreferrer";
+  ageLink.textContent = t("verification.openAgeCheck");
+  actions.append(ageLink);
+  if (showAccountButton) {
+    const accountBtn = document.createElement("button");
+    accountBtn.type = "button";
+    accountBtn.className = "verify-link-btn";
+    accountBtn.textContent = t("verification.openAccount");
+    accountBtn.onclick = () => { void byId("open-preferences").click(); };
+    actions.append(accountBtn);
+  }
+
+  const steps = document.createElement("ol");
+  steps.className = "verify-steps";
+  const prefix = safeUrl ? "verification.stepWithUrl" : "verification.stepNoUrl";
+  for (const idx of [1, 2, 3]) {
+    const li = document.createElement("li");
+    li.textContent = t(prefix + idx);
+    steps.append(li);
+  }
+
+  card.append(heading, desc, actions, steps);
+  return card;
+}
+
+function verificationFor(turn) {
+  return buildVerificationCard(turn?.verification?.url || "", { showAccountButton: true });
+}
+
 function renderEmptyChat() {
   const empty = document.createElement("p");
   empty.className = "empty-state";
@@ -463,6 +545,7 @@ function render(state) {
         item.append(reply, copy);
       }
       if (turn.changes?.files?.length) item.append(diffFor(turn, busy || nextWorkerBusy));
+      if (turn.verification) item.append(verificationFor(turn));
       item.append(status);
       return item;
     }));
@@ -915,18 +998,23 @@ byId("usage-refresh").onclick = () => loadUsage(true);
 
 function showAccount(state) {
   lastAccountState = state;
-  const { signed_in, tier, checked, deferred, warning } = state;
+  const { signed_in, tier, checked, deferred, warning, verification_required, verification_url } = state;
   accountDeferred = Boolean(deferred);
+  const verifyBox = byId("account-verification");
   if (signed_in === null || signed_in === undefined) {
     byId("account-status").textContent = deferred
       ? t("prefs.accountDeferred")
       : (warning ? localizeServerMessage(warning) : t("prefs.accountFailed"));
     byId("logout").disabled = true;
+    verifyBox.hidden = true;
+    verifyBox.replaceChildren();
     return;
   }
-  const base = signed_in
-    ? [t("prefs.accountSignedIn"), tier].filter(Boolean).join(" / ")
-    : t("prefs.accountSignedOut");
+  const base = !signed_in
+    ? t("prefs.accountSignedOut")
+    : verification_required
+      ? t("prefs.accountVerificationRequired")
+      : [t("prefs.accountSignedIn"), tier].filter(Boolean).join(" / ");
   if (deferred) {
     const time = formatClock(checked);
     byId("account-status").textContent = base + (time
@@ -936,6 +1024,13 @@ function showAccount(state) {
     byId("account-status").textContent = `${base} / ${localizeServerMessage(warning)}`;
   } else {
     byId("account-status").textContent = base;
+  }
+  if (signed_in && verification_required) {
+    verifyBox.replaceChildren(buildVerificationCard(verification_url || "", { showAccountButton: false }));
+    verifyBox.hidden = false;
+  } else {
+    verifyBox.hidden = true;
+    verifyBox.replaceChildren();
   }
   byId("logout").disabled = !signed_in || Boolean(deferred) || workerBusy;
 }
@@ -1095,6 +1190,7 @@ function authStatusLabel(status) {
     waiting: "prefs.authWaiting",
     verifying: "prefs.authVerifying",
     completed: "prefs.authCompleted",
+    verification_required: "prefs.authVerificationRequired",
     failed: "prefs.authFailed",
   };
   return Object.hasOwn(keys, status) ? t(keys[status]) : "";
@@ -1105,20 +1201,44 @@ async function loginStatus(token) {
   if (token !== loginToken) return;
   lastAuthStatus = state.status;
   byId("auth-status").textContent = authStatusLabel(state.status);
-  byId("auth-cancel").textContent = state.status === "completed" ? t("prefs.close") : t("prefs.authCancel");
+  byId("auth-cancel").textContent = (state.status === "completed" || state.status === "verification_required")
+    ? t("prefs.close")
+    : t("prefs.authCancel");
   const link = byId("auth-link");
-  link.hidden = !state.url;
-  if (state.url) {
+  if (state.status === "verification_required") {
+    const verifyHref = safeVerificationUrl(state.verification_url);
+    if (verifyHref) {
+      link.href = verifyHref;
+      link.textContent = t("prefs.authVerifyLink");
+      link.hidden = false;
+    } else {
+      link.removeAttribute("href");
+      link.textContent = t("prefs.authLink");
+      link.hidden = true;
+    }
+    showAccount({
+      signed_in: true,
+      verification_required: true,
+      verification_url: verifyHref || "",
+    });
+  } else if (state.url) {
     const url = new URL(state.url);
     if (url.origin !== "https://accounts.google.com" || url.pathname !== "/o/oauth2/auth") {
       throw new Error(t("prefs.authInvalidLink"));
     }
     link.href = url.href;
+    link.textContent = t("prefs.authLink");
+    link.hidden = false;
   } else {
     link.removeAttribute("href");
+    link.textContent = t("prefs.authLink");
+    link.hidden = true;
   }
   byId("auth-form").hidden = state.status !== "waiting";
-  if (state.status === "completed") showAccount({ signed_in: true });
+  if (state.status === "completed") {
+    showAccount({ signed_in: true });
+    api("auth/account", {}).then(showAccount).catch(() => {});
+  }
   if (["starting", "waiting", "verifying"].includes(state.status)) {
     loginPoll = setTimeout(() => loginStatus(token).catch((error) => {
       byId("auth-status").textContent = error.message;
@@ -1178,7 +1298,12 @@ function applyLanguage() {
   if (lastAccountState) showAccount(lastAccountState);
   if (lastAuthStatus && !byId("auth").hidden) {
     byId("auth-status").textContent = authStatusLabel(lastAuthStatus);
-    byId("auth-cancel").textContent = lastAuthStatus === "completed" ? t("prefs.close") : t("prefs.authCancel");
+    byId("auth-cancel").textContent = (lastAuthStatus === "completed" || lastAuthStatus === "verification_required")
+      ? t("prefs.close")
+      : t("prefs.authCancel");
+    byId("auth-link").textContent = lastAuthStatus === "verification_required"
+      ? t("prefs.authVerifyLink")
+      : t("prefs.authLink");
   }
   if (lastInstructionsAction === "saved") byId("instructions-status").textContent = t("prefs.instructionsSaved");
   else if (lastInstructionsAction === "restored") byId("instructions-status").textContent = t("prefs.instructionsRestored");

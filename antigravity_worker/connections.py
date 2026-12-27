@@ -375,6 +375,8 @@ def notice_payload(row):
         summary = "변경 후 설정 검증을 마치지 못했습니다. 재시작 전에 설정을 확인하세요."
     elif "백업 실패" in detail:
         summary = "설정 백업에 실패해 작업을 시작하지 않았습니다."
+    elif "2차 확인" in detail:
+        summary = "Google 계정 2차 확인이 필요합니다. 웹 UI에서 인증 안내를 확인하세요."
     elif "로그인" in detail:
         summary = "로그인 상태를 확인한 뒤 다시 시도하세요."
     else:
@@ -647,7 +649,7 @@ async def native_stdio(route="/native", label="HA native MCP"):
             print(json.dumps(result, ensure_ascii=False), flush=True)
 
 
-async def probe_native(worker, version="0.2.20"):
+async def probe_native(worker, version="0.2.21"):
     """Check the same unprivileged transport as the CLI, without invoking a tool."""
     proc = await asyncio.create_subprocess_exec(
         "/usr/local/bin/python", "/opt/antigravity/connections.py", "native-mcp",
@@ -672,7 +674,7 @@ async def probe_native(worker, version="0.2.20"):
             await proc.wait()
 
 
-async def probe_external(worker, name, version="0.2.20"):
+async def probe_external(worker, name, version="0.2.21"):
     """Check an external MCP broker relay without invoking any tool or logging secrets."""
     proc = await asyncio.create_subprocess_exec(
         "/usr/local/bin/python", "/opt/antigravity/connections.py", "external-mcp", name,

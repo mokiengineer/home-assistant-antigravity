@@ -27,7 +27,7 @@ https://github.com/mokiengineer/home-assistant-antigravity
 - **Architecture**: `amd64` (`x86_64`) and `aarch64` (`arm64`, experimental — CI-verified on native GitHub Actions ARM64 runners; real HA OS device feedback is welcome).
 - **Home Assistant**: Home Assistant OS or Supervised with Supervisor Ingress enabled.
 - **Local Build**: No prebuilt Docker image containing proprietary binaries is distributed. Supervisor builds the image locally on your HA host using `Dockerfile` (typically 1–3 minutes on first install).
-- **Account**: Your own **personal Google account** with Antigravity access.
+- **Account**: Your own **personal Google account** with Antigravity access. *(First-time Antigravity accounts may trigger Google secondary verification (`Verification Required`); if prompted, complete initial sign-in once in the official Antigravity app, IDE extension, or local CLI.)*
 
 ---
 

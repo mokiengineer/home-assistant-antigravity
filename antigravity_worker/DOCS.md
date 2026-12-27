@@ -53,3 +53,17 @@ Configure the following options in Home Assistant under the app's **Configuratio
 
   Restart the app after changing `mcp.servers`.
 - **SSH remote access (optional)** (`ssh.host`, `ssh.port`, `ssh.user`, `ssh.host_key`): Optional settings for remote SSH access. When the app starts, its dedicated **HA SSH public key** is printed in the app logs. Register that public key on the target SSH server and connect using `ssh -F /data/agent/.ssh/ha_config ha-terminal`. To revoke access, remove the public key from the SSH server.
+
+## Troubleshooting
+
+### `Verification Required` appears after initial login with no reply
+
+Even after Google OAuth sign-in succeeds, first-time Antigravity accounts (or accounts flagged for security/eligibility checks) may require **secondary account verification (`VALIDATION_REQUIRED`)** from Google's backend. The app detects this state, marks the turn as failed instead of completed, and shows a **Google account verification required** card (including an **Open Google verification** button whenever the CLI returns a validated Google verification link).
+
+1. **If a verification link is shown**: Open **Open Google verification** in an **Incognito/private browser window** signed in to only that Google account and complete the check.
+2. **If no verification link is shown**: The CLI did not return a session-specific link. Sign in with the same Google account in the official **Google Antigravity app**, **IDE extension**, or **local `agy` CLI** on your PC, send a test prompt once, and complete the verification prompt (SMS, QR code, age check, or terms).
+3. **Check account and network conditions**:
+   - Temporarily disable any VPN or proxy.
+   - Confirm you are using a personal Google account (`@gmail.com`); Workspace accounts require an administrator to enable Antigravity in the Gemini Admin Console.
+   - Confirm age verification (`https://myaccount.google.com/age-verification`) and your supported region/payment profile country.
+4. **Sign in again & update CLI**: Wait 1–2 minutes after completing verification, then open **⚙ Settings → Google account**, sign out, and sign back in. If needed, install the latest CLI under **⚙ Settings → CLI updates**.

@@ -18,7 +18,16 @@ import zipfile
 
 from aiohttp import web
 
-from acp import ACP, ACPConnectionError, ACPError, AuthenticationRequired, stop_process
+from acp import (
+    ACP,
+    ACPConnectionError,
+    ACPError,
+    AuthenticationRequired,
+    VerificationRequired,
+    detect_verification_reply,
+    safe_verification_url,
+    stop_process,
+)
 from connections import (
     chat_title,
     clean_agent_summary,
@@ -35,7 +44,7 @@ from login import Login
 
 
 ROOT = Path(__file__).parent
-VERSION = "0.2.20"
+VERSION = "0.2.21"
 DEFAULT_CHAT_TITLES = ("새 대화", "New chat")
 NOTIFICATION_MODES = ("all", "errors", "off")
 DEFAULT_NOTIFICATION_MODE = "errors"
@@ -357,6 +366,7 @@ class Worker:
             ("activity", "TEXT NOT NULL DEFAULT '[]'"),
             ("summary", "TEXT NOT NULL DEFAULT ''"),
             ("diff", "TEXT NOT NULL DEFAULT ''"),
+            ("verification", "TEXT NOT NULL DEFAULT ''"),
         ):
             if column not in columns:
                 self.db.execute(f"ALTER TABLE turns ADD COLUMN {column} {spec}")
@@ -519,7 +529,7 @@ class Worker:
         process = await asyncio.create_subprocess_exec(
             *args, cwd=cwd, env=self.agent_env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, limit=2**20,
+            stderr=asyncio.subprocess.PIPE, limit=2**20,
             start_new_session=os.name == "posix", **identity,
         )
         agent = ACP(process, self.update, self.request_permission, process_group=os.name == "posix")
@@ -595,7 +605,7 @@ class Worker:
 
     def snapshot(self, chat):
         turns = [dict(row) for row in self.read(
-            "SELECT id, prompt, reply, status, detail, file_names, created_at, activity, diff FROM turns WHERE chat=? ORDER BY id", chat
+            "SELECT id, prompt, reply, status, detail, file_names, created_at, activity, diff, verification FROM turns WHERE chat=? ORDER BY id", chat
         )]
         for turn in turns:
             turn["attachments"] = json.loads(turn.pop("file_names"))
@@ -614,6 +624,14 @@ class Worker:
                     else:
                         parsed["backup_available"] = False
                     turn["changes"] = parsed
+            raw_verification = turn.pop("verification", "")
+            if raw_verification:
+                try:
+                    parsed_v = json.loads(raw_verification)
+                except (TypeError, ValueError):
+                    parsed_v = None
+                if isinstance(parsed_v, dict):
+                    turn["verification"] = {"url": safe_verification_url(parsed_v.get("url"))}
         saved_settings = self.settings(chat)
         model_name = saved_settings.get("model_name") if isinstance(saved_settings.get("model_name"), str) else ""
         if not model_name:
@@ -785,6 +803,7 @@ class Worker:
         status, detail = "failed", ""
         backup = None
         turn_diff = ""
+        turn_verification = ""
         try:
             try:
                 backup = await asyncio.to_thread(ha_worker.snapshot, turn["id"])
@@ -803,10 +822,34 @@ class Worker:
             self.announce("요청을 확인하고 있습니다.")
             self.native_active = True
             status, detail = await self.prompt(turn)
+            if status != "cancelled" and not self.cancelled:
+                visible_check, _, summary_check = parse_reply_metadata(self.raw_reply, streaming=False)
+                stderr_text = self.acp.stderr_text() if self.acp else ""
+                detected, v_url = detect_verification_reply(
+                    visible_check, stderr_text=stderr_text, has_summary=bool(summary_check),
+                )
+                if detected:
+                    status = "failed"
+                    detail = "Google 계정 2차 확인이 필요합니다."
+                    turn_verification = json.dumps({"url": safe_verification_url(v_url)}, ensure_ascii=False)
+        except VerificationRequired as error:
+            status = "failed"
+            detail = str(error)
+            turn_verification = json.dumps({"url": safe_verification_url(error.url)}, ensure_ascii=False)
         except (ACPError, OSError, TimeoutError, AttributeError, KeyError, TypeError, ValueError) as error:
-            detail = str(error) if isinstance(error, ACPError) else "CLI 연결 또는 요청 처리에 실패했습니다."
-            if isinstance(error, (ACPConnectionError, OSError, TimeoutError)):
-                status = "interrupted"
+            visible_check, _, summary_check = parse_reply_metadata(self.raw_reply, streaming=False)
+            stderr_text = self.acp.stderr_text() if self.acp else ""
+            detected, v_url = detect_verification_reply(
+                visible_check, stderr_text=stderr_text, has_summary=bool(summary_check),
+            )
+            if detected:
+                status = "failed"
+                detail = "Google 계정 2차 확인이 필요합니다."
+                turn_verification = json.dumps({"url": safe_verification_url(v_url)}, ensure_ascii=False)
+            else:
+                detail = str(error) if isinstance(error, ACPError) else "CLI 연결 또는 요청 처리에 실패했습니다."
+                if isinstance(error, (ACPConnectionError, OSError, TimeoutError)):
+                    status = "interrupted"
         except asyncio.CancelledError:
             status, detail = "interrupted", "앱 종료로 연결이 중단되었습니다. 적용 결과를 확인한 뒤 이어서 요청하세요."
             raise
@@ -854,13 +897,13 @@ class Worker:
                 with self.db:
                     if final_reply is not None:
                         self.db.execute(
-                            "UPDATE turns SET reply=?, summary=?, status=?, detail=?, diff=?, files='[]' WHERE id=?",
-                            (final_reply, final_summary, final_status, detail, turn_diff, turn["id"]),
+                            "UPDATE turns SET reply=?, summary=?, status=?, detail=?, diff=?, verification=?, files='[]' WHERE id=?",
+                            (final_reply, final_summary, final_status, detail, turn_diff, turn_verification, turn["id"]),
                         )
                     else:
                         self.db.execute(
-                            "UPDATE turns SET summary=?, status=?, detail=?, diff=?, files='[]' WHERE id=?",
-                            (final_summary, final_status, detail, turn_diff, turn["id"]),
+                            "UPDATE turns SET summary=?, status=?, detail=?, diff=?, verification=?, files='[]' WHERE id=?",
+                            (final_summary, final_status, detail, turn_diff, turn_verification, turn["id"]),
                         )
                     if final_title:
                         self.db.execute(
@@ -906,14 +949,21 @@ class Worker:
             try:
                 session = await agent.request("session/new", {"cwd": str(cwd), "mcpServers": []})
             except AuthenticationRequired:
-                return {"signed_in": False}
+                return {"signed_in": False, "verification_required": False}
+            except VerificationRequired as error:
+                return {
+                    "signed_in": True,
+                    "tier": "",
+                    "verification_required": True,
+                    "verification_url": error.url,
+                }
             tier = session.get("_meta", {}).get("antigravity", {}).get("tier", {})
             if "close" in caps.get("sessionCapabilities", {}) and session.get("sessionId"):
                 try:
                     await agent.request("session/close", {"sessionId": session["sessionId"]}, timeout=5)
                 except (ACPError, TimeoutError):
                     pass
-            return {"signed_in": True, "tier": str(tier.get("name", ""))[:80]}
+            return {"signed_in": True, "tier": str(tier.get("name", ""))[:80], "verification_required": False}
         finally:
             await agent.close()
 
@@ -935,6 +985,7 @@ class Worker:
         save_account_cache(self, {
             "signed_in": bool(signed_in),
             "tier": tier_text,
+            "verification_required": False,
             "checked": datetime.now(timezone.utc).isoformat(),
         })
 
@@ -1307,9 +1358,19 @@ def load_account_cache(worker):
         return None
     tier = data.get("tier", "")
     checked = data.get("checked")
-    if not isinstance(tier, str) or (checked is not None and not isinstance(checked, str)):
+    verification_required = data.get("verification_required", False)
+    if (
+        not isinstance(tier, str)
+        or (checked is not None and not isinstance(checked, str))
+        or not isinstance(verification_required, bool)
+    ):
         return None
-    return {"signed_in": data["signed_in"], "tier": tier[:80], "checked": checked}
+    return {
+        "signed_in": data["signed_in"],
+        "tier": tier[:80],
+        "verification_required": verification_required,
+        "checked": checked,
+    }
 
 
 def save_account_cache(worker, cache):
@@ -1676,13 +1737,18 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
                 read_auxiliary += 1
                 try:
                     account = await worker.account(logout=False)
+                    verification_required = bool(account.get("verification_required"))
                     saved = {
                         "signed_in": bool(account.get("signed_in")),
                         "tier": str(account.get("tier", ""))[:80],
+                        "verification_required": verification_required,
                         "checked": datetime.now(timezone.utc).isoformat(),
                     }
                     save_account_cache(worker, saved)
-                    return web.json_response({**saved, "deferred": False})
+                    response_payload = {**saved, "deferred": False}
+                    if verification_required:
+                        response_payload["verification_url"] = safe_verification_url(account.get("verification_url"))
+                    return web.json_response(response_payload)
                 except (ACPError, OSError, TimeoutError, AttributeError, TypeError, ValueError) as error:
                     detail = str(error) if isinstance(error, ACPError) else "Google 계정 상태를 확인하지 못했습니다."
                     cached = load_account_cache(worker)
@@ -1703,7 +1769,12 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
                 quota_cached_at = 0.0
                 save_quota_cache(worker, None)
                 clear_config_caches(worker)
-                saved = {"signed_in": False, "tier": "", "checked": datetime.now(timezone.utc).isoformat()}
+                saved = {
+                    "signed_in": False,
+                    "tier": "",
+                    "verification_required": False,
+                    "checked": datetime.now(timezone.utc).isoformat(),
+                }
                 save_account_cache(worker, saved)
             return web.json_response({**saved, "deferred": False})
         token = payload.get("token")
@@ -1716,8 +1787,10 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
             await login.close()
         elif action != "status":
             raise web.HTTPNotFound()
-        return web.json_response({"status": login.status, "url": login.url},
-                                 headers={"Cache-Control": "no-store"})
+        return web.json_response(
+            {"status": login.status, "url": login.url, "verification_url": login.verification_url},
+            headers={"Cache-Control": "no-store"},
+        )
 
     async def usage(request):
         nonlocal quota_cache, quota_cached_at, read_auxiliary

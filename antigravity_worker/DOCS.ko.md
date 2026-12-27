@@ -53,3 +53,17 @@ Home Assistant의 **앱 → 구성** 탭에서 다음 항목을 설정할 수 �
 
   `mcp.servers` 변경 후에는 앱을 다시 시작해야 적용됩니다.
 - **SSH 원격 접속 (선택)** (`ssh.host`, `ssh.port`, `ssh.user`, `ssh.host_key`): 원격 SSH 연결이 필요할 때 입력합니다. 앱을 시작하면 로그에 **HA SSH 앱 전용 공개키**가 출력되며, 대상 SSH 서버에 등록한 뒤 `ssh -F /data/agent/.ssh/ha_config ha-terminal`로 접속합니다. 권한을 회수하려면 SSH 서버에서 해당 공개키를 삭제합니다.
+
+## 문제 해결
+
+### 초기 로그인 후 `Verification Required`가 나오며 답변을 하지 않는 경우
+
+Google OAuth 로그인을 마쳤더라도 처음 Antigravity를 사용하는 계정이거나 보안·자격 검토 대상 계정은 Google 백엔드에서 **2차 본인·자격 확인(`VALIDATION_REQUIRED`)**을 요구할 수 있습니다. 앱은 이 상태를 감지하면 일반 완료 대신 실패로 표시하고 **Google 계정 2차 확인 필요** 안내 카드를 띄웁니다(CLI가 신뢰된 Google 인증 링크를 함께 반환한 경우 **Google 2차 인증 열기** 버튼도 제공됩니다).
+
+1. **인증 링크가 표시된 경우**: **Google 2차 인증 열기**를 **시크릿/프라이빗 창**에서 열어 해당 Google 계정만 로그인한 상태로 확인을 완료하세요.
+2. **인증 링크가 없는 경우**: CLI가 세션별 검증 링크를 반환하지 않은 상태입니다. PC에서 공식 **Google Antigravity 앱**, **IDE 확장**, 또는 **로컬 `agy` CLI**에 같은 Google 계정으로 로그인해 테스트 프롬프트를 1회 보내고, 표시되는 2차 확인(SMS·QR·연령·약관 등)을 먼저 완료하세요.
+3. **계정 및 네트워크 조건 점검**:
+   - VPN·프록시를 사용 중이라면 잠시 해제하세요.
+   - 개인 Google 계정(`@gmail.com`)인지 확인하세요(Workspace 계정은 조직 관리자가 Gemini Admin Console에서 Antigravity를 허용해야 합니다).
+   - Google 계정의 연령 확인(`https://myaccount.google.com/age-verification`) 및 지원 지역·결제 프로필 국가가 정상인지 확인하세요.
+4. **재로그인 및 CLI 업데이트**: 2차 확인을 마친 뒤 1~2분 후 **⚙ 설정 → Google 계정**에서 **로그아웃** 후 다시 **Google 로그인**하세요. 필요 시 **⚙ 설정 → CLI 업데이트**에서 최신 CLI 버전을 적용하세요.

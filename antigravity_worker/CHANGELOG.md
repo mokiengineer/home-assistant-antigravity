@@ -1,3 +1,10 @@
+# 0.2.21
+
+- Added detection for Google secondary account verification (`Verification Required` / `VALIDATION_REQUIRED`) across CLI JSON-RPC errors, captured `stderr` (bounded ring buffer), login PTY output after code submission, and assistant reply text so affected turns are reported as failed instead of silently completed.
+- Extracted and surfaced strictly allowlisted HTTPS Google verification URLs (`accounts.google.com`, `myaccount.google.com`, `g.co`, excluding initial `/o/oauth2/auth` links) in both chat turn guidance cards and **⚙ Settings → Google account** alongside age-check links and step-by-step recovery instructions (Korean / English).
+- Added a dedicated persistent notification summary for secondary verification errors without exposing URLs.
+- Documented `Verification Required` troubleshooting steps in `README.md`, `README.ko.md`, `DOCS.md`, and `DOCS.ko.md`.
+
 # 0.2.20
 
 - Added experimental `aarch64` (`arm64`) support in `config.yaml`, multi-arch SHA-512 verification in `Dockerfile`, and architecture-aware release manifest/URL checks in `cli_update.py`.

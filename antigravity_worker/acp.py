@@ -3,7 +3,150 @@
 import asyncio
 import json
 import os
+import re
 import signal
+from urllib.parse import urlsplit
+
+
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+URL_CANDIDATE_RE = re.compile(r"https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+")
+VERIFICATION_HOSTS = frozenset({"accounts.google.com", "myaccount.google.com", "g.co"})
+_VERIFICATION_HOST_PRIORITY = {
+    "accounts.google.com": 0,
+    "myaccount.google.com": 1,
+    "g.co": 2,
+}
+VERIFICATION_SIGNAL_RE = re.compile(
+    r"verification\s+required|validation_required|"
+    r"verify\s+your\s+account(?:\s+to\s+continue)?|"
+    r"account\s+verification\s+(?:is\s+)?required|"
+    r"additional\s+verification\s+required",
+    re.IGNORECASE,
+)
+VERIFICATION_HEADING_RE = re.compile(
+    r"^(?:verification\s+required|validation_required|"
+    r"verify\s+your\s+account(?:\s+to\s+continue)?|"
+    r"account\s+verification(?:\s+is)?\s+required)[:.!]*$",
+    re.IGNORECASE,
+)
+VERIFICATION_PREFIX_RE = re.compile(
+    r"^(?:error\s*:\s*)?(?:verification\s+required|validation_required|"
+    r"account\s+verification(?:\s+is)?\s+required|"
+    r"additional\s+verification\s+required)(?:\s*$|\s*[:.\-–—!])",
+    re.IGNORECASE,
+)
+VERIFICATION_STRICT_RE = re.compile(
+    r"validation_required|"
+    r"verify\s+your\s+account\s+(?:to\s+(?:continue|use|proceed)|before\s+continuing)|"
+    r"account\s+verification\s+is\s+required",
+    re.IGNORECASE,
+)
+_HANGUL_RE = re.compile(r"[\uac00-\ud7a3]")
+_STDERR_TAIL_LIMIT = 32_768
+
+
+def safe_verification_url(raw, *, exclude_oauth=False):
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not (1 <= len(cleaned) <= 2048):
+        return None
+    if any(not (33 <= ord(ch) <= 126) for ch in cleaned):
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or port is not None
+        or host not in VERIFICATION_HOSTS
+    ):
+        return None
+    if exclude_oauth and host == "accounts.google.com" and parsed.path == "/o/oauth2/auth":
+        return None
+    return cleaned
+
+
+def _iter_strings(obj, limit=64):
+    if limit <= 0 or obj is None:
+        return
+    stack = [obj]
+    seen = 0
+    while stack and seen < limit:
+        current = stack.pop()
+        if isinstance(current, str):
+            seen += 1
+            yield current
+        elif isinstance(current, (bytes, bytearray)):
+            seen += 1
+            yield current.decode("utf-8", errors="replace")
+        elif isinstance(current, dict):
+            values = list(current.values())
+            stack.extend(reversed(values))
+        elif isinstance(current, (list, tuple)):
+            stack.extend(reversed(current))
+
+
+def has_verification_signal(obj):
+    for text in _iter_strings(obj):
+        cleaned = ANSI_ESCAPE_RE.sub("", text)
+        if VERIFICATION_SIGNAL_RE.search(cleaned):
+            return True
+    return False
+
+
+def extract_verification_url(obj, *, exclude_oauth=False):
+    best_url = None
+    best_priority = 99
+    for text in _iter_strings(obj):
+        cleaned = ANSI_ESCAPE_RE.sub("", text)
+        for match in URL_CANDIDATE_RE.finditer(cleaned):
+            candidate = match.group(0).rstrip(".,;:!?)]}>'\"")
+            validated = safe_verification_url(candidate, exclude_oauth=exclude_oauth)
+            if not validated:
+                continue
+            host = (urlsplit(validated).hostname or "").lower()
+            priority = _VERIFICATION_HOST_PRIORITY.get(host, 99)
+            if priority < best_priority:
+                best_priority = priority
+                best_url = validated
+                if best_priority == 0:
+                    return best_url
+    return best_url
+
+
+def detect_verification_reply(reply_text, *, stderr_text="", has_summary=False):
+    stderr_signal = has_verification_signal(stderr_text)
+    stderr_url = extract_verification_url(stderr_text, exclude_oauth=True)
+    raw = reply_text if isinstance(reply_text, str) else ""
+    stripped = ANSI_ESCAPE_RE.sub("", raw).strip()
+    if stderr_signal and (
+        not stripped
+        or (not has_summary and len(stripped) <= 1500 and has_verification_signal(stripped))
+    ):
+        return True, extract_verification_url(stripped, exclude_oauth=True) or stderr_url
+    if not stripped or has_summary or len(stripped) > 1500:
+        return False, None
+    first_line = ""
+    for line in stripped.splitlines():
+        candidate = line.strip().strip("#*_`>-!⚠\ufe0f \t")
+        if candidate:
+            first_line = candidate
+            break
+    if first_line and VERIFICATION_HEADING_RE.fullmatch(first_line):
+        return True, extract_verification_url(stripped, exclude_oauth=True) or stderr_url
+    if first_line and not _HANGUL_RE.search(stripped) and VERIFICATION_PREFIX_RE.match(first_line):
+        return True, extract_verification_url(stripped, exclude_oauth=True) or stderr_url
+    if not _HANGUL_RE.search(stripped) and VERIFICATION_SIGNAL_RE.search(stripped):
+        reply_url = extract_verification_url(stripped, exclude_oauth=True)
+        if reply_url is not None or VERIFICATION_STRICT_RE.search(stripped):
+            return True, reply_url or stderr_url
+    return False, None
 
 
 class ACPError(Exception):
@@ -12,6 +155,12 @@ class ACPError(Exception):
 
 class AuthenticationRequired(ACPError):
     pass
+
+
+class VerificationRequired(ACPError):
+    def __init__(self, message="Google 계정 2차 확인이 필요합니다.", url=None):
+        super().__init__(message)
+        self.url = safe_verification_url(url)
 
 
 class ACPConnectionError(ACPError):
@@ -56,7 +205,28 @@ class ACP:
         self.callbacks = set()
         self.sequence = 0
         self.failure = None
+        self.stderr_tail = bytearray()
         self.reader = asyncio.create_task(self.read())
+        self.stderr_reader = (
+            asyncio.create_task(self.read_stderr())
+            if getattr(process, "stderr", None) is not None
+            else None
+        )
+
+    async def read_stderr(self):
+        stream = getattr(self.process, "stderr", None)
+        if stream is None:
+            return
+        try:
+            while chunk := await stream.read(4096):
+                self.stderr_tail.extend(chunk)
+                if len(self.stderr_tail) > _STDERR_TAIL_LIMIT:
+                    del self.stderr_tail[:-_STDERR_TAIL_LIMIT]
+        except OSError:
+            return
+
+    def stderr_text(self):
+        return self.stderr_tail.decode("utf-8", errors="replace")
 
     async def send(self, **message):
         self.process.stdin.write(
@@ -106,6 +276,12 @@ class ACP:
                             code = None
                         if code == -32000 and error.get("message") == "Authentication required":
                             future.set_exception(AuthenticationRequired("Google 계정 로그인이 필요합니다."))
+                        elif has_verification_signal(error) or has_verification_signal(self.stderr_text()):
+                            url = (
+                                extract_verification_url(error, exclude_oauth=True)
+                                or extract_verification_url(self.stderr_text(), exclude_oauth=True)
+                            )
+                            future.set_exception(VerificationRequired("Google 계정 2차 확인이 필요합니다.", url=url))
                         else:
                             future.set_exception(ACPError(f"CLI 요청이 실패했습니다 (코드 {code})."))
                     elif isinstance(message.get("result"), dict):
@@ -117,9 +293,15 @@ class ACP:
         else:
             reason = "Antigravity 연결이 종료되었습니다."
         self.failure = reason
+        stderr_data = self.stderr_text()
+        stderr_verification = has_verification_signal(stderr_data)
+        stderr_url = extract_verification_url(stderr_data, exclude_oauth=True) if stderr_verification else None
         for future in self.pending.values():
             if not future.done():
-                future.set_exception(ACPConnectionError(reason))
+                if stderr_verification:
+                    future.set_exception(VerificationRequired("Google 계정 2차 확인이 필요합니다.", url=stderr_url))
+                else:
+                    future.set_exception(ACPConnectionError(reason))
 
     async def reply(self, request_id, method, params):
         try:
@@ -139,4 +321,8 @@ class ACP:
             await stop_process(self.process, process_group=self.process_group)
         finally:
             self.reader.cancel()
-            await asyncio.gather(self.reader, *callbacks, return_exceptions=True)
+            tasks = [self.reader, *callbacks]
+            if self.stderr_reader is not None:
+                self.stderr_reader.cancel()
+                tasks.append(self.stderr_reader)
+            await asyncio.gather(*tasks, return_exceptions=True)

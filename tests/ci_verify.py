@@ -317,13 +317,184 @@ def test_ha_worker_and_server(ha_worker, server):
     print("PASS: ha_worker (snapshot/diff/restore) & server (notifications/hooks/orchestrator)")
 
 
+def test_verification_handling(acp, connections, server):
+    # Allowlist & rejection
+    assert acp.safe_verification_url("https://accounts.google.com/signin/continue?sarp=1") == (
+        "https://accounts.google.com/signin/continue?sarp=1"
+    )
+    assert acp.safe_verification_url("https://myaccount.google.com/age-verification") == (
+        "https://myaccount.google.com/age-verification"
+    )
+    assert acp.safe_verification_url("https://g.co/verify") == "https://g.co/verify"
+    assert acp.safe_verification_url(
+        "https://accounts.google.com/o/oauth2/auth?client_id=1", exclude_oauth=True
+    ) is None
+    for bad_url in (
+        "http://accounts.google.com/signin/continue",
+        "https://evil.example/accounts.google.com",
+        "https://user:pass@accounts.google.com/signin/continue",
+        "https://accounts.google.com:8443/signin/continue",
+        "javascript:alert(1)",
+        "",
+        None,
+    ):
+        assert acp.safe_verification_url(bad_url) is None, f"Should reject: {bad_url!r}"
+
+    # Extraction from ANSI text, nested JSON-RPC error.data, and trailing punctuation
+    ansi_text = "\x1b[33mVerification Required\x1b[0m: open (https://accounts.google.com/signin/continue?a=1&b=2)."
+    assert acp.has_verification_signal(ansi_text) is True
+    assert acp.extract_verification_url(ansi_text, exclude_oauth=True) == (
+        "https://accounts.google.com/signin/continue?a=1&b=2"
+    )
+    nested_err = {
+        "code": -32000,
+        "message": "Request blocked",
+        "data": {
+            "details": [
+                {
+                    "reason": "VALIDATION_REQUIRED",
+                    "metadata": {
+                        "oauth": "https://accounts.google.com/o/oauth2/auth?client_id=abc",
+                        "validation_url": "https://accounts.google.com/signin/continue?token=xyz",
+                    },
+                }
+            ]
+        },
+    }
+    assert acp.has_verification_signal(nested_err) is True
+    assert acp.extract_verification_url(nested_err, exclude_oauth=True) == (
+        "https://accounts.google.com/signin/continue?token=xyz"
+    )
+    # Host priority: accounts.google.com > myaccount.google.com > g.co
+    mixed = "See https://g.co/verify or https://myaccount.google.com/age-verification or https://accounts.google.com/signin/continue?p=1"
+    assert acp.extract_verification_url(mixed, exclude_oauth=True) == (
+        "https://accounts.google.com/signin/continue?p=1"
+    )
+
+    # Reply detection positive cases
+    assert acp.detect_verification_reply("Verification Required") == (True, None)
+    assert acp.detect_verification_reply(
+        "⚠️ **Verification Required**\nPlease open https://accounts.google.com/signin/continue?t=1"
+    ) == (True, "https://accounts.google.com/signin/continue?t=1")
+    assert acp.detect_verification_reply(
+        "",
+        stderr_text="403 VALIDATION_REQUIRED https://accounts.google.com/signin/continue?s=2",
+    ) == (True, "https://accounts.google.com/signin/continue?s=2")
+    assert acp.detect_verification_reply(
+        "Please verify your account to continue.",
+    ) == (True, None)
+    assert acp.detect_verification_reply(
+        "Verification Required: Please verify your account to use Antigravity.",
+    ) == (True, None)
+    assert acp.detect_verification_reply(
+        "Error: Verification Required",
+    ) == (True, None)
+
+    # Reply detection negative cases (normal replies & explanatory prose)
+    assert acp.detect_verification_reply(
+        "Verification Required is an error caused by Google account checks.",
+    ) == (False, None)
+    assert acp.detect_verification_reply(
+        "Verification Required\nHere is how to fix it.",
+        has_summary=True,
+    ) == (False, None)
+    assert acp.detect_verification_reply(
+        "이 오류는 Verification Required 상태로 Google 2차 확인이 필요합니다.",
+    ) == (False, None)
+    assert acp.detect_verification_reply(
+        "All lights are turned off.",
+        stderr_text="",
+        has_summary=True,
+    ) == (False, None)
+
+    # ACP.read() raises VerificationRequired on VALIDATION_REQUIRED error, keeps ACPError otherwise
+    async def check_acp_read():
+        class FakeReader:
+            def __init__(self, lines):
+                self._lines = list(lines)
+
+            async def readline(self):
+                return self._lines.pop(0) if self._lines else b""
+
+        class FakeStderr:
+            async def read(self, _n):
+                return b""
+
+        async def run_one(err_payload):
+            line = (json.dumps({"jsonrpc": "2.0", "id": 1, "error": err_payload}) + "\n").encode()
+            proc = types.SimpleNamespace(stdout=FakeReader([line]), stderr=FakeStderr())
+            client = acp.ACP(proc, lambda _: None, None)
+            loop = asyncio.get_running_loop()
+            fut = loop.create_future()
+            client.pending[1] = fut
+            await client.reader
+            if client.stderr_reader is not None:
+                await client.stderr_reader
+            return fut.exception()
+
+        ver_exc = await run_one(nested_err)
+        assert isinstance(ver_exc, acp.VerificationRequired), f"Expected VerificationRequired, got {ver_exc!r}"
+        assert ver_exc.url == "https://accounts.google.com/signin/continue?token=xyz"
+
+        plain_exc = await run_one({"code": -32603, "message": "Internal error"})
+        assert type(plain_exc) is acp.ACPError, f"Expected ACPError, got {plain_exc!r}"
+
+    asyncio.run(check_acp_read())
+
+    # Worker.snapshot() sanitizes verification URLs
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "data"
+        (data / "app").mkdir(parents=True)
+        (data / "agent").mkdir(parents=True)
+        w = server.Worker(data, ("echo",), {}, None)
+        try:
+            with w.db:
+                w.db.execute("INSERT INTO chats(id,title) VALUES ('c1','Test')")
+                w.db.execute(
+                    "INSERT INTO turns(chat,prompt,reply,status,detail,verification) VALUES (?,?,?,?,?,?)",
+                    (
+                        "c1", "hi", "Verification Required", "failed",
+                        "Google 계정 2차 확인이 필요합니다.",
+                        json.dumps({"url": "https://evil.example/steal"}),
+                    ),
+                )
+                w.db.execute(
+                    "INSERT INTO turns(chat,prompt,reply,status,detail,verification) VALUES (?,?,?,?,?,?)",
+                    (
+                        "c1", "hi2", "Verification Required", "failed",
+                        "Google 계정 2차 확인이 필요합니다.",
+                        json.dumps({"url": "https://accounts.google.com/signin/continue?ok=1"}),
+                    ),
+                )
+            snap = w.snapshot("c1")
+            assert snap["turns"][0]["verification"] == {"url": None}
+            assert snap["turns"][1]["verification"] == {
+                "url": "https://accounts.google.com/signin/continue?ok=1"
+            }
+        finally:
+            w.db.close()
+
+    # Persistent notification summary for secondary verification has no URL
+    payload = connections.notice_payload({
+        "turn": 7,
+        "chat": "abcdef1234567890",
+        "status": "failed",
+        "detail": "Google 계정 2차 확인이 필요합니다.",
+        "summary": "",
+        "reply": "",
+        "created_at": "2026-12-28T00:00:00Z",
+    })
+    assert "2차 확인" in payload["message"] and "https://" not in payload["message"]
+    print("PASS: verification detection, ACP handling, snapshot sanitization & notice")
+
+
 def test_config_i18n_and_versions(worker_dir, server):
     config_text = (worker_dir / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.2.20"' in config_text
+    assert 'version: "0.2.21"' in config_text
     assert "- amd64" in config_text and "- aarch64" in config_text
-    assert server.VERSION == "0.2.20"
-    assert 'version="0.2.20"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
-    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.20")
+    assert server.VERSION == "0.2.21"
+    assert 'version="0.2.21"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
+    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.21")
 
     try:
         import yaml
@@ -331,7 +502,7 @@ def test_config_i18n_and_versions(worker_dir, server):
         yaml = None
     if yaml is not None:
         cfg = yaml.safe_load(config_text)
-        assert cfg["version"] == "0.2.20"
+        assert cfg["version"] == "0.2.21"
         assert "amd64" in cfg["arch"] and "aarch64" in cfg["arch"]
         assert "mcp" in cfg["options"] and "ssh" in cfg["options"]
         for name in ("en.yaml", "ko.yaml"):
@@ -418,6 +589,7 @@ def main():
 
     _install_aiohttp_stub_if_missing(args.in_container)
 
+    import acp
     import cli_update
     import connections
     import ha_file_guard
@@ -428,6 +600,7 @@ def main():
     test_connections(connections)
     test_ha_file_guard(ha_file_guard, code_dir)
     test_ha_worker_and_server(ha_worker, server)
+    test_verification_handling(acp, connections, server)
     test_config_i18n_and_versions(worker_dir, server)
 
     if args.in_container:
