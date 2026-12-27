@@ -24,7 +24,7 @@ https://github.com/mokiengineer/home-assistant-antigravity
 
 ## 요구 사항
 
-- **아키텍처**: `amd64` (`x86_64`) 및 `aarch64` (`arm64`, 실험적 — GitHub Actions 네이티브 ARM64 러너 CI 검증 적용, 실제 HA OS 기기 동작 피드백 환영).
+- **아키텍처**: `amd64` (`x86_64`, 공식 지원) 및 `aarch64` (`arm64`, 실험적 — GitHub Actions 네이티브 ARM64 러너 CI 검증 적용, 실제 HA OS 기기 동작 피드백 환영).
 - **Home Assistant**: Supervisor Ingress를 지원하는 Home Assistant OS 또는 Supervised 환경.
 - **로컬 빌드**: 독점 바이너리가 포함된 사전 빌드 Docker 이미지는 배포하지 않습니다. 첫 설치 시 Supervisor가 호스트에서 `Dockerfile`로 이미지를 로컬 빌드합니다(보통 1~3분 소요).
 - **계정**: Antigravity 접근 권한이 있는 본인 명의의 **개인 Google 계정**. *(처음 Antigravity를 사용하는 계정은 Google 2차 확인(`Verification Required`)이 요구될 수 있으므로, 공식 Antigravity 앱·IDE 확장·로컬 CLI에서 1회 인증을 마친 계정을 권장합니다.)*
