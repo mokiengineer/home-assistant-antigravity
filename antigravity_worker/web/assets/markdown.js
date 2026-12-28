@@ -39,6 +39,7 @@ const markdownParser = new marked.Marked({
 });
 const markdownInlineTags = { strong: "strong", em: "em", del: "del" };
 const markdownLinkSchemes = ["http:", "https:", "mailto:"];
+const MARKDOWN_MEDIA_RE = /^api\/chats\/[0-9a-f]{32}\/media\/[0-9a-f]{32}\.(?:png|jpg|gif|webp)$/;
 /** Return a link target that is safe to open, or nothing for any other URL. */
 function markdownUrl(href) {
   try {
@@ -90,15 +91,33 @@ function markdownInline(tokens, parent, inCell = false) {
       parent.append(node);
       markdownInline(token.tokens, node, inCell);
     } else if (token.type === "image") {
-      // Images are never loaded from a message, because a remote one would
-      // tell its server that the message was read. Offer a link instead.
-      const href = parent.closest("a") ? "" : markdownUrl(token.href);
-      const label = token.text || token.href;
-      if (href) {
-        const link = markdownLink(href, token.title);
-        link.textContent = label;
-        parent.append(link);
-      } else parent.append(label);
+      const rawHref = typeof token.href === "string" ? token.href : "";
+      if (MARKDOWN_MEDIA_RE.test(rawHref)) {
+        const img = document.createElement("img");
+        img.className = "reply-image";
+        img.src = rawHref;
+        img.alt = token.text || "";
+        img.loading = "lazy";
+        if (token.title) img.title = token.title;
+        if (!parent.closest("a")) {
+          const link = markdownLink(rawHref, token.title || token.text);
+          link.className = "reply-image-link";
+          link.append(img);
+          parent.append(link);
+        } else {
+          parent.append(img);
+        }
+      } else {
+        // Remote images are never loaded from a message, because a remote one
+        // would tell its server that the message was read. Offer a link instead.
+        const href = parent.closest("a") ? "" : markdownUrl(rawHref);
+        const label = token.text || rawHref;
+        if (href) {
+          const link = markdownLink(href, token.title);
+          link.textContent = label;
+          parent.append(link);
+        } else parent.append(label);
+      }
     } else if (token.tokens) markdownInline(token.tokens, parent, inCell);
     else
       parent.append(

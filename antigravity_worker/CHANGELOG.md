@@ -1,3 +1,8 @@
+# 0.2.23
+
+- Pre-populated **Chat settings** immediately for new chats using the CLI default options captured on `session/new` (`default_config_options_cache`), serving authoritative cached settings directly from snapshots and config reads without waiting for an extra CLI startup.
+- Rendered Gemini-generated images inline and in a per-turn gallery instead of plain `"생성된 파일"` text by securely capturing verified image files (PNG/JPEG/GIF/WebP) from markdown links/images, bare paths, ACP content, and new workspace images into `/data/app/media/<chat>/` and serving them via authenticated `GET /api/chats/{chat}/media/{name}` (while keeping remote `https://` image blocking intact).
+
 # 0.2.22
 
 - Added an **Input → Enter key behavior** setting under **⚙ Settings** (`localStorage` key `agy.enterMode`) to switch Enter between sending messages (`send`, default, `Shift+Enter` for newline) and inserting a newline (`newline`, send via the Send button or `Ctrl/⌘+Enter`), including mobile keyboard `enterKeyHint` synchronization and Korean/English UI & docs updates.

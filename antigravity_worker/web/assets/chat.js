@@ -65,6 +65,7 @@ let loginToken;
 let loginPoll;
 let settingsPending = false;
 let settingsDeferred = false;
+let settingsLoaded = false;
 let accountDeferred = false;
 let chatBusy = false;
 let workerBusy = false;
@@ -544,6 +545,36 @@ function render(state) {
         copy.onclick = report(() => copyWithFeedback(copy, turn.reply));
         item.append(reply, copy);
       }
+      if (turn.media?.length) {
+        const gallery = document.createElement("div");
+        gallery.className = "turn-media";
+        for (const media of turn.media) {
+          if (!media || typeof media.url !== "string" || !MARKDOWN_MEDIA_RE.test(media.url)) continue;
+          const figure = document.createElement("figure");
+          figure.className = "reply-media-card";
+          const link = document.createElement("a");
+          link.className = "reply-image-link";
+          link.href = media.url;
+          link.target = "_blank";
+          link.rel = "noreferrer noopener";
+          link.setAttribute("aria-label", t("chat.openImage"));
+          link.title = t("chat.openImage");
+          const img = document.createElement("img");
+          img.className = "reply-image";
+          img.src = media.url;
+          img.alt = media.alt || media.name || t("chat.generatedImage");
+          img.loading = "lazy";
+          link.append(img);
+          figure.append(link);
+          if (media.name) {
+            const caption = document.createElement("figcaption");
+            caption.textContent = media.name;
+            figure.append(caption);
+          }
+          gallery.append(figure);
+        }
+        if (gallery.childElementCount) item.append(gallery);
+      }
       if (turn.changes?.files?.length) item.append(diffFor(turn, busy || nextWorkerBusy));
       if (turn.verification) item.append(verificationFor(turn));
       item.append(status);
@@ -574,6 +605,17 @@ function render(state) {
     if (byId("preferences").open && !loginToken && accountDeferred) {
       api("auth/account", {}).then(showAccount)
         .catch((error) => { byId("account-status").textContent = error.message; });
+    }
+  }
+  if (state.config_options && Object.keys(state.config_options).length && !settingsPending) {
+    const isBusy = busy || nextWorkerBusy;
+    if (
+      !lastSettingsState
+      || (!settingsLoaded && state.config_cached)
+      || (settingsLoaded && settingsDeferred !== isBusy)
+    ) {
+      renderSettings(state.config_options, isBusy, "");
+      if (state.config_cached && !isBusy) settingsLoaded = true;
     }
   }
   setSettingsDisabled();
@@ -631,6 +673,7 @@ async function load(selected) {
   byId("chat-menu").hidden = !current;
   byId("settings").open = false;
   settingsDeferred = false;
+  settingsLoaded = false;
   byId("settings").hidden = !current;
   byId("settings-fields").hidden = true;
   byId("orchestrator-fields").hidden = true;
@@ -855,10 +898,13 @@ async function loadSettings(key, value) {
     const { options, deferred, warning } = await action(chat, "config", key ? { key, value } : {});
     if (activeChat !== chat) return;
     renderSettings(options, deferred, warning);
+    settingsLoaded = !deferred && Object.keys(options || {}).length > 0;
     if (lastUsage?.groups?.length) renderUsage(lastUsage);
   } catch (error) {
     if (activeChat === chat) {
-      byId("settings-fields").hidden = true;
+      if (!lastSettingsState?.options || !Object.keys(lastSettingsState.options).length) {
+        byId("settings-fields").hidden = true;
+      }
       byId("settings-status").textContent = error.message;
     }
   } finally {
@@ -868,7 +914,7 @@ async function loadSettings(key, value) {
 }
 
 byId("settings").ontoggle = () => {
-  if (byId("settings").open) loadSettings();
+  if (byId("settings").open && (!settingsLoaded || settingsDeferred)) loadSettings();
 };
 for (const id of allSettingKeys) {
   byId(id).onchange = () => loadSettings(id, byId(id).value);

@@ -311,10 +311,73 @@ def test_ha_worker_and_server(ha_worker, server):
                 "planner": "Gemini Neon (XHigh)",
                 "executor": "Gemini Helium (Low)",
             }
+
+            # Default config cache captured from session/new pre-populates new chats
+            raw_new_result = {
+                "configOptions": [
+                    {
+                        "id": "model",
+                        "type": "select",
+                        "currentValue": "gemini-neon",
+                        "options": [
+                            {"value": "gemini-neon", "name": "Gemini Neon"},
+                            {"value": "orchestrator", "name": "Orchestrator (Neon)"},
+                        ],
+                    },
+                    {
+                        "id": "thought_level",
+                        "type": "select",
+                        "currentValue": "high",
+                        "options": [
+                            {"value": "low", "name": "Low"},
+                            {"value": "high", "name": "High"},
+                        ],
+                    },
+                    {
+                        "id": "mode",
+                        "type": "select",
+                        "currentValue": "default",
+                        "options": [
+                            {"value": "default", "name": "Default"},
+                            {"value": "accept-edits", "name": "Accept edits"},
+                        ],
+                    },
+                ]
+            }
+            defaults = server.Worker.default_options_from(raw_new_result)
+            assert defaults["mode"]["current"] == "full"
+            assert defaults["mode"]["choices"][0]["value"] == "full"
+            w.save_default_config_cache(defaults)
+
+            w.write("INSERT INTO chats(id,title,session) VALUES ('other','Other','sess-other')")
+            w.write("INSERT INTO chats(id,title,session) VALUES ('newchat','New','' )")
+            w.write("INSERT INTO chats(id,title,session) VALUES ('legacy','Legacy','sess-legacy')")
+            other_opts = {
+                **defaults,
+                "model": {**defaults["model"], "current": "orchestrator"},
+            }
+            w.save_config_cache("other", other_opts)
+
+            new_snap = w.snapshot("newchat")
+            assert new_snap["model_name"] == "Gemini Neon"
+            assert new_snap["config_cached"] is True
+            assert new_snap["config_options"]["model"]["current"] == "gemini-neon"
+            assert new_snap["config_options"]["thought_level"]["current"] == "high"
+            assert new_snap["config_options"]["mode"]["current"] == "full"
+            assert w.has_authoritative_config_cache("legacy") is False
+
+            rev_before_clear = w.revision
+            server.clear_config_caches(w)
+            assert w.revision > rev_before_clear
+            assert w.default_model_name() == ""
+            assert w._read_config_cache("default_config_options_cache") == {}
+            assert w._read_config_cache("config_options_cache") == {}
+            assert w.has_authoritative_config_cache("other") is False
+            assert w.has_authoritative_config_cache("newchat") is False
         finally:
             w.db.close()
 
-    print("PASS: ha_worker (snapshot/diff/restore) & server (notifications/hooks/orchestrator)")
+    print("PASS: ha_worker (snapshot/diff/restore) & server (notifications/hooks/orchestrator/config cache)")
 
 
 def test_verification_handling(acp, connections, server):
@@ -488,13 +551,127 @@ def test_verification_handling(acp, connections, server):
     print("PASS: verification detection, ACP handling, snapshot sanitization & notice")
 
 
+def test_generated_media(server):
+    import base64
+    from urllib.parse import quote
+
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake-png-1"
+    png_bytes_2 = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake-png-2"
+    png_bytes_3 = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake-png-3"
+    jpg_bytes = b"\xff\xd8\xff\xe0fake-jpeg"
+    gif_bytes = b"GIF89afake-gif"
+    webp_bytes = b"RIFF\x10\x00\x00\x00WEBPfake"
+
+    assert server.detect_image_type(png_bytes) == ("image/png", ".png")
+    assert server.detect_image_type(jpg_bytes) == ("image/jpeg", ".jpg")
+    assert server.detect_image_type(gif_bytes) == ("image/gif", ".gif")
+    assert server.detect_image_type(webp_bytes) == ("image/webp", ".webp")
+    for bad in (b"", b"<svg></svg>", b"<html>hi</html>", b"plain text"):
+        assert server.detect_image_type(bad) is None
+
+    def file_uri(path):
+        posix = path.resolve().as_posix()
+        return "file://" + ("" if posix.startswith("/") else "/") + quote(posix, safe="/:")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "data"
+        chat = "a" * 32
+        ws = data / "workspaces" / chat
+        gemini_img_dir = data / "agent" / ".gemini" / "images"
+        outside_dir = Path(tmp) / "outside"
+        (data / "app").mkdir(parents=True)
+        ws.mkdir(parents=True)
+        gemini_img_dir.mkdir(parents=True)
+        outside_dir.mkdir(parents=True)
+
+        img_ws = ws / "chart.png"
+        img_ws.write_bytes(png_bytes)
+        img_gemini = gemini_img_dir / "diagram.png"
+        img_gemini.write_bytes(png_bytes_2)
+        img_bare = ws / "bare.jpg"
+        img_bare.write_bytes(jpg_bytes)
+        img_cfg = ws / "configuration.yaml"
+        img_cfg.write_text("homeassistant: {}\n", encoding="utf-8")
+        img_outside = outside_dir / "secret.png"
+        img_outside.write_bytes(png_bytes_3)
+        allowed_tmp = Path(tmp) / "allowed_tmp"
+        allowed_tmp.mkdir(parents=True)
+        orig_gettempdir = tempfile.gettempdir
+        tempfile.gettempdir = lambda: str(allowed_tmp)
+
+        w = server.Worker(data, ("echo",), {}, None)
+        try:
+            with w.db:
+                w.db.execute("INSERT INTO chats(id,title) VALUES (?, 'Media Test')", (chat,))
+                w.db.execute(
+                    "INSERT INTO turns(chat,prompt,reply,status) VALUES (?, 'draw', '', 'running')",
+                    (chat,),
+                )
+            turn_id = w.read("SELECT id FROM turns WHERE chat=?", chat)[0]["id"]
+
+            reply = (
+                f"![생성된 파일]({file_uri(img_ws)})\n"
+                f"[생성된 파일]({img_gemini})\n"
+                f"[설정]({img_cfg})\n"
+                "![원격](https://example.com/remote.png)\n"
+                f"![외부]({file_uri(img_outside)})\n"
+                f"`![인라인코드]({file_uri(img_outside)})`\n"
+                "```md\n"
+                f"![코드블록]({file_uri(img_ws)})\n"
+                "```\n"
+                f"경로: {file_uri(img_bare)}\n"
+            )
+            rewritten = w.rewrite_reply_media(chat, reply)
+            lines = rewritten.splitlines()
+            assert re.fullmatch(rf"!\[생성된 파일\]\(api/chats/{chat}/media/[0-9a-f]{{32}}\.png\)", lines[0]), lines[0]
+            assert re.fullmatch(rf"!\[생성된 파일\]\(api/chats/{chat}/media/[0-9a-f]{{32}}\.png\)", lines[1]), lines[1]
+            assert lines[2] == f"[설정]({img_cfg})"
+            assert lines[3] == "![원격](https://example.com/remote.png)"
+            assert lines[4] == f"![외부]({file_uri(img_outside)})"
+            assert lines[5] == f"`![인라인코드]({file_uri(img_outside)})`"
+            assert lines[7] == f"![코드블록]({file_uri(img_ws)})"
+
+            # Bare path & ACP inline image chunk capture (with dedup)
+            w.collect_bare_reply_media(chat, rewritten)
+            b64_dup = base64.b64encode(png_bytes).decode()
+            b64_new = base64.b64encode(png_bytes_3).decode()
+            assert w._capture_acp_content(chat, {"type": "image", "data": b64_dup, "name": "dup.png"}) is False
+            assert w._capture_acp_content(chat, {"type": "image", "data": b64_new, "name": "gen.png"}) is True
+
+            media_json = w.serialize_turn_media()
+            w.write("UPDATE turns SET reply=?, media=?, status='completed' WHERE id=?", rewritten, media_json, turn_id)
+
+            snap = w.snapshot(chat)
+            turn_media = snap["turns"][0]["media"]
+            names = [item["name"] for item in turn_media]
+            assert names == ["bare.jpg", "gen.png"], names
+
+            # Check serving & validation
+            media_name = turn_media[0]["url"].rsplit("/", 1)[1]
+            served = w.media_file(chat, media_name)
+            assert served == (jpg_bytes, "image/jpeg")
+            assert w.media_file(chat, "../secret.png") is None
+            assert w.media_file(chat, "not-a-valid-name.png") is None
+
+            # Delete cleans up media directory
+            media_dir = data / "app" / "media" / chat
+            assert media_dir.is_dir()
+            w.delete_chat_media(chat)
+            assert not media_dir.exists()
+        finally:
+            tempfile.gettempdir = orig_gettempdir
+            w.db.close()
+
+    print("PASS: generated media (detect/rewrite/capture/dedup/serve/delete)")
+
+
 def test_config_i18n_and_versions(worker_dir, server):
     config_text = (worker_dir / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.2.22"' in config_text
+    assert 'version: "0.2.23"' in config_text
     assert "- amd64" in config_text and "- aarch64" in config_text
-    assert server.VERSION == "0.2.22"
-    assert 'version="0.2.22"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
-    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.22")
+    assert server.VERSION == "0.2.23"
+    assert 'version="0.2.23"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
+    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.23")
 
     try:
         import yaml
@@ -502,7 +679,7 @@ def test_config_i18n_and_versions(worker_dir, server):
         yaml = None
     if yaml is not None:
         cfg = yaml.safe_load(config_text)
-        assert cfg["version"] == "0.2.22"
+        assert cfg["version"] == "0.2.23"
         assert "amd64" in cfg["arch"] and "aarch64" in cfg["arch"]
         assert "mcp" in cfg["options"] and "ssh" in cfg["options"]
         for name in ("en.yaml", "ko.yaml"):
@@ -601,6 +778,7 @@ def main():
     test_ha_file_guard(ha_file_guard, code_dir)
     test_ha_worker_and_server(ha_worker, server)
     test_verification_handling(acp, connections, server)
+    test_generated_media(server)
     test_config_i18n_and_versions(worker_dir, server)
 
     if args.in_container:

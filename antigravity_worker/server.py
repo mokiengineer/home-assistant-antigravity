@@ -5,14 +5,17 @@ import ha_worker
 import base64
 import binascii
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import sqlite3
+import stat
 import tempfile
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 import uuid
 import zipfile
 
@@ -29,6 +32,7 @@ from acp import (
     stop_process,
 )
 from connections import (
+    FENCE_RE,
     chat_title,
     clean_agent_summary,
     clean_agent_title,
@@ -44,7 +48,7 @@ from login import Login
 
 
 ROOT = Path(__file__).parent
-VERSION = "0.2.22"
+VERSION = "0.2.23"
 DEFAULT_CHAT_TITLES = ("새 대화", "New chat")
 NOTIFICATION_MODES = ("all", "errors", "off")
 DEFAULT_NOTIFICATION_MODE = "errors"
@@ -250,6 +254,32 @@ DEFAULT_INSTRUCTIONS = """# Home Assistant 작업 지침
 - 인증정보와 개인키를 출력하거나 전송하지 않는다.
 """
 TEXT_EXTENSIONS = {".txt", ".md", ".yaml", ".yml", ".json", ".csv", ".log", ".py", ".js", ".html", ".css", ".xml", ".toml", ".ini", ".sh"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+MAX_MEDIA_BYTES = 10 * 1024 * 1024
+MAX_TURN_MEDIA = 12
+MEDIA_URL_RE = re.compile(r"^api/chats/[0-9a-f]{32}/media/[0-9a-f]{32}\.(?:png|jpg|gif|webp)$")
+MEDIA_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(?:png|jpg|gif|webp)$")
+MD_LINK_OR_IMAGE_RE = re.compile(
+    r"(!?)\[([^\]]*)\]\((<[^>\r\n]+>|[^)\r\n]+?)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\)"
+)
+BARE_IMAGE_PATH_RE = re.compile(
+    r"(?:file://(?:/|localhost/)|/(?:data|config|tmp)/)[^\s`\"'<>()\[\]]+\.(?:png|jpe?g|gif|webp)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_image_type(data):
+    if not data:
+        return None
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", ".png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", ".jpg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif", ".gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", ".webp"
+    return None
 
 
 def attachments_from(payload):
@@ -367,6 +397,7 @@ class Worker:
             ("summary", "TEXT NOT NULL DEFAULT ''"),
             ("diff", "TEXT NOT NULL DEFAULT ''"),
             ("verification", "TEXT NOT NULL DEFAULT ''"),
+            ("media", "TEXT NOT NULL DEFAULT '[]'"),
         ):
             if column not in columns:
                 self.db.execute(f"ALTER TABLE turns ADD COLUMN {column} {spec}")
@@ -381,6 +412,9 @@ class Worker:
         self.activity = {}
         self.raw_reply = ""
         self.last_visible_reply = ""
+        self.turn_media = []
+        self.turn_media_by_digest = {}
+        self.turn_media_by_path = {}
         self.turn_needs_title = False
         self.title_applied = False
         self.native_active = False
@@ -603,9 +637,382 @@ class Worker:
     def read(self, statement, *values):
         return self.db.execute(statement, values).fetchall()
 
+    def _allowed_media_roots(self, chat):
+        roots = []
+        candidates = (
+            self.data / "workspaces" / chat,
+            self.data / "agent" / ".gemini",
+            Path(tempfile.gettempdir()),
+            ha_worker.ROOT,
+        )
+        for root in candidates:
+            try:
+                if root.exists():
+                    roots.append(root.resolve())
+            except OSError:
+                continue
+        return roots
+
+    def _resolve_local_media_path(self, chat, raw_path, *, require_image_ext=True):
+        if not isinstance(raw_path, str):
+            return None
+        cleaned = raw_path.strip()
+        if cleaned.startswith("<") and cleaned.endswith(">"):
+            cleaned = cleaned[1:-1].strip()
+        if not cleaned or cleaned.startswith("#"):
+            return None
+        lower = cleaned.lower()
+        if lower.startswith(("http://", "https://", "mailto:", "data:")):
+            return None
+        if MEDIA_URL_RE.fullmatch(cleaned):
+            return None
+        workspace = self.data / "workspaces" / chat
+        candidate_strs = []
+        if lower.startswith("file://"):
+            try:
+                parsed = urlsplit(cleaned)
+            except ValueError:
+                return None
+            if parsed.netloc not in ("", "localhost"):
+                return None
+            path_part = unquote(parsed.path)
+            if os.name == "nt" and re.match(r"^/[A-Za-z]:/", path_part):
+                path_part = path_part[1:]
+            if not path_part:
+                return None
+            candidate_strs.append(path_part)
+        else:
+            is_win_drive = os.name == "nt" and bool(re.match(r"^[A-Za-z]:[\\/]", cleaned))
+            if not is_win_drive and re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", cleaned):
+                return None
+            candidate_strs.append(cleaned)
+            decoded = unquote(cleaned)
+            if decoded != cleaned:
+                candidate_strs.append(decoded)
+        roots = self._allowed_media_roots(chat)
+        try:
+            ha_root = ha_worker.ROOT.resolve() if ha_worker.ROOT.exists() else None
+        except OSError:
+            ha_root = None
+        for path_str in candidate_strs:
+            try:
+                candidate = Path(path_str)
+                if not candidate.is_absolute():
+                    candidate = workspace / candidate
+                if require_image_ext and candidate.suffix.lower() not in IMAGE_EXTENSIONS:
+                    continue
+                if candidate.is_symlink():
+                    continue
+                resolved = candidate.resolve()
+                if require_image_ext and resolved.suffix.lower() not in IMAGE_EXTENSIONS:
+                    continue
+                if not any(resolved.is_relative_to(root) for root in roots):
+                    continue
+                if ha_root is not None and resolved.is_relative_to(ha_root):
+                    rel = resolved.relative_to(ha_root)
+                    if rel.parts and rel.parts[0] in (".storage", ".cloud"):
+                        continue
+                if resolved.is_file():
+                    return resolved
+            except (OSError, ValueError):
+                continue
+        return None
+
+    def _read_verified_image_file(self, path):
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        if os.name == "nt":
+            flags |= getattr(os, "O_BINARY", 0)
+        fd = None
+        try:
+            fd = os.open(str(path), flags)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > MAX_MEDIA_BYTES:
+                return None
+            chunks = []
+            total = 0
+            while total <= MAX_MEDIA_BYTES:
+                chunk = os.read(fd, min(65536, MAX_MEDIA_BYTES + 1 - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            if total == 0 or total > MAX_MEDIA_BYTES:
+                return None
+            data = b"".join(chunks)
+        except OSError:
+            return None
+        finally:
+            if fd is not None:
+                os.close(fd)
+        detected = detect_image_type(data)
+        if detected is None:
+            return None
+        mime, ext = detected
+        return data, mime, ext
+
+    def store_turn_media_bytes(self, chat, data, *, name="", alt="", source_key=None, inline=False):
+        if not re.fullmatch(r"[0-9a-f]{32}", chat) or not isinstance(data, (bytes, bytearray)):
+            return None
+        raw = bytes(data)
+        if not raw or len(raw) > MAX_MEDIA_BYTES:
+            return None
+        detected = detect_image_type(raw)
+        if detected is None:
+            return None
+        _, ext = detected
+        digest = hashlib.sha256(raw).hexdigest()
+        existing = self.turn_media_by_digest.get(digest)
+        if existing is not None:
+            if inline:
+                existing["inline"] = True
+            if source_key:
+                self.turn_media_by_path[source_key] = existing
+            return existing
+        if len(self.turn_media) >= MAX_TURN_MEDIA:
+            return None
+        media_dir = self.data / "app" / "media" / chat
+        media_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        filename = f"{uuid.uuid4().hex}{ext}"
+        target = media_dir / filename
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=media_dir, delete=False) as output:
+                temporary = Path(output.name)
+                os.chmod(temporary, 0o600)
+                output.write(raw)
+                output.flush()
+                os.fsync(output.fileno())
+            temporary.replace(target)
+        except OSError:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            return None
+        clean_name = " ".join(str(name or "").replace("\r", " ").replace("\n", " ").split())[:120]
+        clean_alt = " ".join(str(alt or "").replace("\r", " ").replace("\n", " ").split())[:120]
+        entry = {
+            "url": f"api/chats/{chat}/media/{filename}",
+            "name": clean_name or filename,
+            "alt": clean_alt,
+            "inline": bool(inline),
+        }
+        self.turn_media.append(entry)
+        self.turn_media_by_digest[digest] = entry
+        if source_key:
+            self.turn_media_by_path[source_key] = entry
+        return entry
+
+    def store_turn_media_path(self, chat, raw_path, *, alt="", require_image_ext=True, inline=False):
+        resolved = self._resolve_local_media_path(chat, raw_path, require_image_ext=require_image_ext)
+        if resolved is None:
+            return None
+        key = str(resolved)
+        existing = self.turn_media_by_path.get(key)
+        if existing is not None:
+            if inline:
+                existing["inline"] = True
+            return existing
+        loaded = self._read_verified_image_file(resolved)
+        if loaded is None:
+            return None
+        data, _, _ = loaded
+        return self.store_turn_media_bytes(
+            chat, data, name=resolved.name, alt=alt, source_key=key, inline=inline,
+        )
+
+    def rewrite_reply_media(self, chat, text):
+        if not text or "](" not in text:
+            return text
+        lines = text.splitlines(keepends=True)
+        output = []
+        fence_char = None
+        fence_len = 0
+
+        def replace_match(match):
+            bang, label, raw_target = match.group(1), match.group(2), match.group(3)
+            entry = self.store_turn_media_path(
+                chat, raw_target, alt=label, require_image_ext=not bool(bang), inline=True,
+            )
+            if entry is None:
+                return match.group(0)
+            return f"![{label}]({entry['url']})"
+
+        for line in lines:
+            stripped = line.strip()
+            if fence_char is not None:
+                if stripped.startswith(fence_char * fence_len) and not stripped[fence_len:].strip(fence_char):
+                    fence_char = None
+                    fence_len = 0
+                output.append(line)
+                continue
+            fence_match = FENCE_RE.match(stripped)
+            if fence_match:
+                marker = fence_match.group(1)
+                fence_char = marker[0]
+                fence_len = len(marker)
+                output.append(line)
+                continue
+            if "](" not in line:
+                output.append(line)
+                continue
+            parts = re.split(r"(`[^`\r\n]*`)", line)
+            for idx in range(0, len(parts), 2):
+                if "](" in parts[idx]:
+                    parts[idx] = MD_LINK_OR_IMAGE_RE.sub(replace_match, parts[idx])
+            output.append("".join(parts))
+        return "".join(output)
+
+    def collect_bare_reply_media(self, chat, text):
+        if not text:
+            return
+        fence_char = None
+        fence_len = 0
+        for line in text.splitlines():
+            stripped = line.strip()
+            if fence_char is not None:
+                if stripped.startswith(fence_char * fence_len) and not stripped[fence_len:].strip(fence_char):
+                    fence_char = None
+                    fence_len = 0
+                continue
+            fence_match = FENCE_RE.match(stripped)
+            if fence_match:
+                marker = fence_match.group(1)
+                fence_char = marker[0]
+                fence_len = len(marker)
+                continue
+            for match in BARE_IMAGE_PATH_RE.finditer(line):
+                self.store_turn_media_path(chat, match.group(0), require_image_ext=True, inline=False)
+
+    def _capture_acp_content(self, chat, obj, _depth=0):
+        if _depth > 4 or obj is None:
+            return False
+        captured = False
+        if isinstance(obj, list):
+            for item in obj[:24]:
+                if self._capture_acp_content(chat, item, _depth + 1):
+                    captured = True
+            return captured
+        if not isinstance(obj, dict):
+            return False
+        kind = obj.get("type")
+        if kind == "image" and isinstance(obj.get("data"), str):
+            encoded = obj["data"]
+            if len(encoded) <= 4 * ((MAX_MEDIA_BYTES + 2) // 3):
+                try:
+                    raw = base64.b64decode(encoded, validate=True)
+                except (ValueError, binascii.Error):
+                    raw = b""
+                if raw:
+                    before = len(self.turn_media)
+                    name = obj.get("name") if isinstance(obj.get("name"), str) else ""
+                    self.store_turn_media_bytes(chat, raw, name=name, alt=name, inline=False)
+                    captured = len(self.turn_media) > before
+        elif kind == "resource" and isinstance(obj.get("resource"), dict):
+            res = obj["resource"]
+            before = len(self.turn_media)
+            uri = res.get("uri") if isinstance(res.get("uri"), str) else ""
+            blob = res.get("blob") if isinstance(res.get("blob"), str) else ""
+            if blob and len(blob) <= 4 * ((MAX_MEDIA_BYTES + 2) // 3):
+                try:
+                    raw = base64.b64decode(blob, validate=True)
+                except (ValueError, binascii.Error):
+                    raw = b""
+                if raw:
+                    name = Path(unquote(urlsplit(uri).path)).name if uri else ""
+                    self.store_turn_media_bytes(chat, raw, name=name, alt=name, inline=False)
+            elif uri.lower().startswith("file://"):
+                self.store_turn_media_path(chat, uri, require_image_ext=True, inline=False)
+            captured = len(self.turn_media) > before
+        elif kind == "resource_link" and isinstance(obj.get("uri"), str):
+            uri = obj["uri"]
+            if uri.lower().startswith("file://"):
+                before = len(self.turn_media)
+                alt = obj.get("name") if isinstance(obj.get("name"), str) else ""
+                self.store_turn_media_path(chat, uri, alt=alt, require_image_ext=True, inline=False)
+                captured = len(self.turn_media) > before
+        elif kind == "content" and "content" in obj:
+            captured = self._capture_acp_content(chat, obj.get("content"), _depth + 1)
+        return captured
+
+    @staticmethod
+    def _scan_workspace_images(cwd):
+        found = {}
+        try:
+            root = cwd.resolve()
+        except OSError:
+            return found
+        stack = [(root, 0)]
+        seen = 0
+        while stack and seen < 200:
+            directory, depth = stack.pop()
+            try:
+                entries = list(os.scandir(directory))
+            except OSError:
+                continue
+            for entry in entries:
+                seen += 1
+                if seen > 200:
+                    break
+                try:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if depth < 2:
+                            stack.append((Path(entry.path), depth + 1))
+                    elif entry.is_file(follow_symlinks=False):
+                        path = Path(entry.path)
+                        if path.suffix.lower() not in IMAGE_EXTENSIONS:
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                        resolved = path.resolve()
+                        if resolved.is_relative_to(root):
+                            found[str(resolved)] = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    continue
+        return found
+
+    def serialize_turn_media(self):
+        items = [
+            {"url": item["url"], "name": item["name"], "alt": item["alt"]}
+            for item in self.turn_media
+            if not item.get("inline")
+        ]
+        return json.dumps(items, ensure_ascii=False)
+
+    def media_file(self, chat, name):
+        if not re.fullmatch(r"[0-9a-f]{32}", chat) or not MEDIA_NAME_RE.fullmatch(name):
+            return None
+        media_dir = self.data / "app" / "media" / chat
+        try:
+            if not media_dir.exists() or media_dir.is_symlink():
+                return None
+            root = media_dir.resolve()
+            target = media_dir / name
+            if target.is_symlink():
+                return None
+            resolved = target.resolve()
+            if not resolved.is_relative_to(root):
+                return None
+        except OSError:
+            return None
+        loaded = self._read_verified_image_file(resolved)
+        if loaded is None:
+            return None
+        data, mime, _ = loaded
+        return data, mime
+
+    def delete_chat_media(self, chat):
+        if not re.fullmatch(r"[0-9a-f]{32}", chat):
+            return
+        media_dir = self.data / "app" / "media" / chat
+        try:
+            if media_dir.exists() and not media_dir.is_symlink() and media_dir.is_dir():
+                shutil.rmtree(media_dir, ignore_errors=True)
+        except OSError:
+            return
+
     def snapshot(self, chat):
         turns = [dict(row) for row in self.read(
-            "SELECT id, prompt, reply, status, detail, file_names, created_at, activity, diff, verification FROM turns WHERE chat=? ORDER BY id", chat
+            "SELECT id, prompt, reply, status, detail, file_names, created_at, activity, diff, verification, media FROM turns WHERE chat=? ORDER BY id", chat
         )]
         for turn in turns:
             turn["attachments"] = json.loads(turn.pop("file_names"))
@@ -632,10 +1039,32 @@ class Worker:
                     parsed_v = None
                 if isinstance(parsed_v, dict):
                     turn["verification"] = {"url": safe_verification_url(parsed_v.get("url"))}
+            raw_media = turn.pop("media", "[]")
+            if raw_media:
+                try:
+                    parsed_m = json.loads(raw_media)
+                except (TypeError, ValueError):
+                    parsed_m = []
+                if isinstance(parsed_m, list):
+                    valid_media = [
+                        {
+                            "url": item["url"],
+                            "name": str(item.get("name", ""))[:120],
+                            "alt": str(item.get("alt", ""))[:120],
+                        }
+                        for item in parsed_m
+                        if isinstance(item, dict)
+                        and isinstance(item.get("url"), str)
+                        and MEDIA_URL_RE.fullmatch(item["url"])
+                    ]
+                    if valid_media:
+                        turn["media"] = valid_media
         saved_settings = self.settings(chat)
+        cached_options = self.cached_config_options(chat)
+        config_cached = self.has_authoritative_config_cache(chat)
         model_name = saved_settings.get("model_name") if isinstance(saved_settings.get("model_name"), str) else ""
         if not model_name:
-            model_name = self.default_model_name()
+            model_name = self.model_name_from(cached_options) or self.default_model_name()
         worker_busy = bool(self.running) or bool(self.read(
             "SELECT 1 FROM turns WHERE status IN ('queued','running','cancelling') LIMIT 1"
         ))
@@ -644,6 +1073,9 @@ class Worker:
                   "model_name": model_name,
                   "worker_busy": worker_busy,
                   "turns": turns}
+        if cached_options:
+            result["config_options"] = cached_options
+            result["config_cached"] = config_cached
         if self.running and self.running["chat"] == chat:
             result["progress"] = self.progress
             if self.permission:
@@ -682,25 +1114,34 @@ class Worker:
         if kind == "agent_message_chunk":
             self.announce("답변을 작성하고 있습니다.")
             content = message.get("content", {})
-            chunk = content.get("text") if content.get("type") == "text" else None
-            if isinstance(chunk, str):
-                remaining = (MAX_REPLY + 4096) - len(self.raw_reply)
-                if remaining > 0:
-                    self.raw_reply += chunk[:remaining]
-                visible, parsed_title, _ = parse_reply_metadata(self.raw_reply, streaming=True)
-                if self.turn_needs_title and not self.title_applied and parsed_title:
-                    title = clean_agent_title(parsed_title)
-                    if title:
-                        self.write(
-                            "UPDATE chats SET title=?, title_auto=0 WHERE id=? AND title_auto=1",
-                            title, self.running["chat"],
-                        )
-                        self.title_applied = True
-                        self.turn_needs_title = False
-                clipped = visible[:MAX_REPLY]
-                if clipped != self.last_visible_reply:
-                    self.last_visible_reply = clipped
-                    self.write("UPDATE turns SET reply=? WHERE id=?", clipped, self.running["id"])
+            if not isinstance(content, dict):
+                return
+            content_type = content.get("type")
+            if content_type == "text":
+                chunk = content.get("text")
+                if isinstance(chunk, str):
+                    remaining = (MAX_REPLY + 4096) - len(self.raw_reply)
+                    if remaining > 0:
+                        self.raw_reply += chunk[:remaining]
+                    visible, parsed_title, _ = parse_reply_metadata(self.raw_reply, streaming=True)
+                    if self.turn_needs_title and not self.title_applied and parsed_title:
+                        title = clean_agent_title(parsed_title)
+                        if title:
+                            self.write(
+                                "UPDATE chats SET title=?, title_auto=0 WHERE id=? AND title_auto=1",
+                                title, self.running["chat"],
+                            )
+                            self.title_applied = True
+                            self.turn_needs_title = False
+                    if "](" in visible:
+                        visible = self.rewrite_reply_media(self.running["chat"], visible)
+                    clipped = visible[:MAX_REPLY]
+                    if clipped != self.last_visible_reply:
+                        self.last_visible_reply = clipped
+                        self.write("UPDATE turns SET reply=? WHERE id=?", clipped, self.running["id"])
+            elif content_type in ("image", "resource", "resource_link"):
+                if self._capture_acp_content(self.running["chat"], content):
+                    self.write("UPDATE turns SET media=? WHERE id=?", self.serialize_turn_media(), self.running["id"])
         elif kind in {"tool_call", "tool_call_update"}:
             state = message.get("status")
             if state in ("completed", "failed"):
@@ -713,6 +1154,8 @@ class Worker:
             if isinstance(tool_id, str) and 0 < len(tool_id) <= 256:
                 self.record_activity(("tool", tool_id), "tool", title=message.get("title"),
                                      status=message.get("status"))
+            if message.get("content") and self._capture_acp_content(self.running["chat"], message["content"]):
+                self.write("UPDATE turns SET media=? WHERE id=?", self.serialize_turn_media(), self.running["id"])
         elif kind == "agent_thought_chunk":
             # Only the progress signal is kept. Plan entries provide user-facing summaries.
             self.announce("요청과 작업 결과를 검토하고 있습니다.")
@@ -798,12 +1241,17 @@ class Worker:
         self.turn_needs_title = bool(title_row and title_row[0]["title_auto"])
         self.raw_reply = ""
         self.last_visible_reply = ""
+        self.turn_media = []
+        self.turn_media_by_digest = {}
+        self.turn_media_by_path = {}
         self.title_applied = False
         self.write("UPDATE turns SET status='running' WHERE id=?", turn["id"])
         status, detail = "failed", ""
         backup = None
         turn_diff = ""
         turn_verification = ""
+        turn_cwd = None
+        workspace_before = {}
         try:
             try:
                 backup = await asyncio.to_thread(ha_worker.snapshot, turn["id"])
@@ -813,12 +1261,14 @@ class Worker:
                 return
             self.announce("대화와 작업 환경을 준비하고 있습니다.")
             self.acp, cwd = await self.start_agent(turn["chat"])
+            turn_cwd = cwd
             self.session, result = await self.open_session(self.acp, turn["chat"], cwd)
             settings = self.settings(turn["chat"])
             applied = await self.apply_settings(self.acp, self.session, result, settings)
             self.remember_model_name(turn["chat"], applied)
             self.save_config_cache(turn["chat"], applied)
             self.full_turn = settings["mode"] == "full" and applied.get("mode", {}).get("current") == "full"
+            workspace_before = self._scan_workspace_images(cwd)
             self.announce("요청을 확인하고 있습니다.")
             self.native_active = True
             status, detail = await self.prompt(turn)
@@ -883,7 +1333,8 @@ class Worker:
                 final_status = "cancelled" if self.cancelled else status
                 if self.raw_reply:
                     visible, parsed_title, parsed_summary = parse_reply_metadata(self.raw_reply, streaming=False)
-                    final_reply = visible[:MAX_REPLY]
+                    final_reply = self.rewrite_reply_media(turn["chat"], visible)[:MAX_REPLY]
+                    self.collect_bare_reply_media(turn["chat"], final_reply)
                     final_summary = clean_agent_summary(parsed_summary)
                     final_title = (
                         clean_agent_title(parsed_title)
@@ -894,16 +1345,21 @@ class Worker:
                     final_reply = None
                     final_summary = ""
                     final_title = ""
+                if turn_cwd is not None:
+                    for path_str, sig in self._scan_workspace_images(turn_cwd).items():
+                        if workspace_before.get(path_str) != sig:
+                            self.store_turn_media_path(turn["chat"], path_str, inline=False)
+                final_media = self.serialize_turn_media()
                 with self.db:
                     if final_reply is not None:
                         self.db.execute(
-                            "UPDATE turns SET reply=?, summary=?, status=?, detail=?, diff=?, verification=?, files='[]' WHERE id=?",
-                            (final_reply, final_summary, final_status, detail, turn_diff, turn_verification, turn["id"]),
+                            "UPDATE turns SET reply=?, summary=?, status=?, detail=?, diff=?, verification=?, media=?, files='[]' WHERE id=?",
+                            (final_reply, final_summary, final_status, detail, turn_diff, turn_verification, final_media, turn["id"]),
                         )
                     else:
                         self.db.execute(
-                            "UPDATE turns SET summary=?, status=?, detail=?, diff=?, verification=?, files='[]' WHERE id=?",
-                            (final_summary, final_status, detail, turn_diff, turn_verification, turn["id"]),
+                            "UPDATE turns SET summary=?, status=?, detail=?, diff=?, verification=?, media=?, files='[]' WHERE id=?",
+                            (final_summary, final_status, detail, turn_diff, turn_verification, final_media, turn["id"]),
                         )
                     if final_title:
                         self.db.execute(
@@ -921,6 +1377,9 @@ class Worker:
                                              for service in self.notification_services])
                 self.raw_reply = ""
                 self.last_visible_reply = ""
+                self.turn_media = []
+                self.turn_media_by_digest = {}
+                self.turn_media_by_path = {}
                 self.turn_needs_title = False
                 self.title_applied = False
                 self.revision += 1
@@ -1004,6 +1463,7 @@ class Worker:
         if not isinstance(session, str) or not session:
             raise ACPError("CLI가 유효한 세션을 반환하지 않았습니다.")
         self.write("UPDATE chats SET session=? WHERE id=?", session, chat)
+        self.save_default_config_cache(self.default_options_from(result))
         self.remember_account(True, self._tier_name(result))
         return session, result
 
@@ -1022,6 +1482,17 @@ class Worker:
             ]
             available[key] = {"current": option.get("currentValue"), "choices": choices}
         return available
+
+    @classmethod
+    def default_options_from(cls, result):
+        options = cls.options(result)
+        mode = options.get("mode")
+        if mode and any(item["value"] == "default" for item in mode["choices"]):
+            if not any(item["value"] == "full" for item in mode["choices"]):
+                mode["choices"].insert(0, {"value": "full", "name": "전체 접근"})
+            if mode["current"] == "default":
+                mode["current"] = "full"
+        return options
 
     async def apply_settings(self, agent, session, result, choices, *, required=None):
         options = self.options(result)
@@ -1059,9 +1530,21 @@ class Worker:
                 return item["name"].strip()[:120]
         return ""
 
-    def default_model_name(self):
-        rows = self.read("SELECT value FROM app_settings WHERE key='last_model_name'")
+    def _read_setting(self, key):
+        rows = self.read("SELECT value FROM app_settings WHERE key=?", key)
         return rows[0]["value"] if rows else ""
+
+    def _read_config_cache(self, key):
+        raw = self._read_setting(key)
+        if not raw:
+            return {}
+        try:
+            return normalize_config_options(json.loads(raw))
+        except (TypeError, ValueError):
+            return {}
+
+    def default_model_name(self):
+        return self._read_setting("default_model_name") or self._read_setting("last_model_name")
 
     def remember_model_name(self, chat, options):
         name = self.model_name_from(options)
@@ -1072,20 +1555,43 @@ class Worker:
             return
         saved = json.loads(rows[0]["settings"])
         chat_changed = saved.get("model_name") != name
-        default_changed = self.default_model_name() != name
-        if not chat_changed and not default_changed:
+        last_changed = self._read_setting("last_model_name") != name
+        if not chat_changed and not last_changed:
             return
         with self.db:
             if chat_changed:
                 saved["model_name"] = name
                 self.db.execute("UPDATE chats SET settings=? WHERE id=?", (json.dumps(saved), chat))
-            if default_changed:
+            if last_changed:
                 self.db.execute(
                     "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('last_model_name',?)",
                     (name,),
                 )
         if chat_changed:
             self.revision += 1
+
+    def save_default_config_cache(self, options):
+        cleaned = normalize_config_options(options)
+        if not cleaned:
+            return
+        encoded = json.dumps(cleaned, ensure_ascii=False)
+        name = self.model_name_from(cleaned)
+        cache_changed = self._read_setting("default_config_options_cache") != encoded
+        name_changed = bool(name) and self._read_setting("default_model_name") != name
+        if not cache_changed and not name_changed:
+            return
+        with self.db:
+            if cache_changed:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('default_config_options_cache',?)",
+                    (encoded,),
+                )
+            if name_changed:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('default_model_name',?)",
+                    (name,),
+                )
+        self.revision += 1
 
     def save_config_cache(self, chat, options):
         cleaned = normalize_config_options(options)
@@ -1098,6 +1604,24 @@ class Worker:
                 "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('config_options_cache',?)",
                 (encoded,),
             )
+        self.revision += 1
+
+    def has_authoritative_config_cache(self, chat):
+        rows = self.read("SELECT session, options_cache FROM chats WHERE id=?", chat)
+        if not rows:
+            return False
+        raw = rows[0]["options_cache"]
+        if raw:
+            try:
+                if normalize_config_options(json.loads(raw)):
+                    return True
+            except (TypeError, ValueError):
+                pass
+        if not rows[0]["session"]:
+            saved = self.settings(chat)
+            if not saved.get("model") and self._read_config_cache("default_config_options_cache"):
+                return True
+        return False
 
     def cached_config_options(self, chat):
         base = {}
@@ -1108,12 +1632,9 @@ class Worker:
             except (TypeError, ValueError):
                 base = {}
         if not base:
-            global_rows = self.read("SELECT value FROM app_settings WHERE key='config_options_cache'")
-            if global_rows:
-                try:
-                    base = normalize_config_options(json.loads(global_rows[0]["value"]))
-                except (TypeError, ValueError):
-                    base = {}
+            base = self._read_config_cache("default_config_options_cache")
+        if not base:
+            base = self._read_config_cache("config_options_cache")
         if not base:
             return {}
         saved = self.settings(chat)
@@ -1386,8 +1907,11 @@ def save_account_cache(worker, cache):
 
 def clear_config_caches(worker):
     with worker.db:
-        worker.db.execute("DELETE FROM app_settings WHERE key='config_options_cache'")
+        worker.db.execute(
+            "DELETE FROM app_settings WHERE key IN ('config_options_cache','default_config_options_cache','default_model_name','last_model_name')"
+        )
         worker.db.execute("UPDATE chats SET options_cache='' WHERE options_cache != ''")
+    worker.revision += 1
 
 
 def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent_uid=None,
@@ -1415,6 +1939,14 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
         if quota_command:
             quota_command = replace_binary(original_quota_command)
         quota_cached_at = 0.0
+        prev_ver = worker._read_setting("config_cache_cli_version")
+        if _version and prev_ver and prev_ver != _version:
+            clear_config_caches(worker)
+        if _version and prev_ver != _version:
+            worker.write(
+                "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('config_cache_cli_version',?)",
+                _version,
+            )
 
     def cli_notice(message):
         worker.write("INSERT OR REPLACE INTO app_notices(id,message,delivered) VALUES ('cli-update',?,0)", message)
@@ -1469,7 +2001,7 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
     async def security_headers(request, response):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        if not request.path.startswith("/assets/"):
+        if not request.path.startswith("/assets/") and "Cache-Control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
 
     async def lifecycle(_app):
@@ -1595,6 +2127,7 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
             if worker.read("SELECT 1 FROM turns WHERE chat=? AND status IN ('queued','running','cancelling')", chat):
                 raise web.HTTPConflict()
             worker.write("DELETE FROM chats WHERE id=?", chat)
+            worker.delete_chat_media(chat)
         elif action == "prompt":
             if (auxiliary.locked() and not read_auxiliary) or (login and login.busy):
                 raise APIError(409, "다른 작업이 진행 중입니다. 잠시 후 다시 시도하세요.", "busy")
@@ -1635,6 +2168,8 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
             if key is None:
                 if not cli_idle() or auxiliary.locked():
                     return web.json_response({"options": worker.cached_config_options(chat), "deferred": True})
+                if not payload.get("force") and worker.has_authoritative_config_cache(chat):
+                    return web.json_response({"options": worker.cached_config_options(chat), "deferred": False})
                 async with auxiliary:
                     if not cli_idle():
                         return web.json_response({"options": worker.cached_config_options(chat), "deferred": True})
@@ -1863,6 +2398,24 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
             return web.Response(status=204)
         return web.json_response({"cursor": cursor, "state": worker.snapshot(chat)})
 
+    async def chat_media(request):
+        chat = request.match_info["chat"]
+        name = request.match_info["name"]
+        if not worker.read("SELECT 1 FROM chats WHERE id=?", chat):
+            raise web.HTTPNotFound()
+        loaded = worker.media_file(chat, name)
+        if loaded is None:
+            raise web.HTTPNotFound()
+        data, mime = loaded
+        return web.Response(
+            body=data,
+            content_type=mime,
+            headers={
+                "Cache-Control": "private, max-age=86400, immutable",
+                "Content-Disposition": f'inline; filename="{name}"',
+            },
+        )
+
     app = web.Application(middlewares=[ingress], client_max_size=MAX_UPLOAD_BODY)
     ext_servers = load_external_mcp_servers() if external_mcp_servers is None else list(external_mcp_servers)
     if supervisor_token:
@@ -1887,6 +2440,7 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
     app.router.add_get("/api/chats", chats)
     app.router.add_post("/api/chats", create)
     app.router.add_get("/api/chats/{chat}/state", chat_state)
+    app.router.add_get("/api/chats/{chat}/media/{name}", chat_media)
     app.router.add_post("/api/chats/{chat}/{action}", chat_action)
     app.router.add_post("/api/auth/{action}", auth)
     app.router.add_post("/api/usage", usage)

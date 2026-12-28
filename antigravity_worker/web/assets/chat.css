@@ -78,6 +78,12 @@ article>small{display:block;margin-top:.55rem;font-size:.73rem;line-height:1.4;o
 .reply .md-align-right{text-align:right}
 .reply blockquote{margin:.6rem 0;padding:.4rem .85rem;border-inline-start:3px solid var(--accent);background:var(--sidebar);border-radius:0 .5rem .5rem 0;color:var(--muted)}
 .reply hr{border:0;border-top:1px solid var(--border);margin:.9rem 0}
+.reply-image-link{display:inline-block;max-width:100%;line-height:0;border-radius:.65rem;overflow:hidden;border:1px solid var(--border);background:var(--fill)}
+.reply-image-link:hover{border-color:var(--accent)}
+.reply-image{display:block;max-width:min(100%,560px);max-height:480px;width:auto;height:auto;object-fit:contain}
+.turn-media{display:flex;flex-wrap:wrap;gap:.65rem;margin:.6rem 0 .45rem}
+.reply-media-card{margin:0;max-width:100%;display:grid;gap:.3rem}
+.reply-media-card figcaption{font-size:.75rem;color:var(--muted);overflow-wrap:anywhere}
 .copy-btn,.code-copy-btn{font-size:.76rem;padding:.3rem .65rem;margin-top:.35rem;color:var(--muted);background:var(--sidebar);border-radius:999px}
 .code-copy-btn{margin:.15rem 0 .45rem}
 .turn-activity{margin:.35rem 0 .8rem;color:var(--muted);font-size:.83rem}
