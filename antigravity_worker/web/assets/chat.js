@@ -1038,6 +1038,7 @@ function showAccount(state) {
 byId("open-preferences").onclick = report(async () => {
   setDrawer(false);
   byId("ui-lang").value = getLangPref();
+  applyEnterMode();
   byId("preferences").showModal();
   byId("instructions-status").textContent = "";
   lastInstructionsAction = "";
@@ -1325,14 +1326,51 @@ function applyLanguage() {
   renderAttachments();
 }
 
+const ENTER_MODE_STORAGE_KEY = "agy.enterMode";
+
+function getEnterMode() {
+  try {
+    const saved = window.localStorage.getItem(ENTER_MODE_STORAGE_KEY);
+    if (saved === "send" || saved === "newline") return saved;
+  } catch {
+    // Ignore storage access errors.
+  }
+  return "send";
+}
+
+function setEnterMode(mode) {
+  const normalized = mode === "newline" ? "newline" : "send";
+  try {
+    window.localStorage.setItem(ENTER_MODE_STORAGE_KEY, normalized);
+  } catch {
+    // Ignore storage access errors.
+  }
+  return normalized;
+}
+
+function applyEnterMode(mode = getEnterMode()) {
+  const select = byId("enter-key-mode");
+  if (select) select.value = mode;
+  promptInput.enterKeyHint = mode === "newline" ? "enter" : "send";
+}
+
 byId("ui-lang").onchange = (event) => {
   setLangPref(event.target.value);
   applyLanguage();
 };
 
+byId("enter-key-mode").onchange = (event) => {
+  applyEnterMode(setEnterMode(event.target.value));
+};
+
 promptInput.addEventListener("input", syncPromptRows);
 promptInput.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+  const mode = getEnterMode();
+  const shouldSend = mode === "newline"
+    ? (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
+    : !event.shiftKey && !event.altKey;
+  if (!shouldSend) return;
   event.preventDefault();
   if (!event.repeat) byId("composer").requestSubmit();
 });
@@ -1360,6 +1398,7 @@ byId("composer").onsubmit = report(async () => {
 
 report(async () => {
   byId("ui-lang").value = getLangPref();
+  applyEnterMode();
   applyStaticI18n();
   await refreshVersion();
   await load();

@@ -10,7 +10,7 @@ Use Google Antigravity CLI as a web chat directly inside Home Assistant. It has 
 2. Sign in on the Google authentication page and paste the returned authorization code or callback URL.
 3. Open a **New chat** and send a request to view live progress and responses in one screen.
 
-Conversation history is stored in `/data/app`, the CLI environment is stored in `/data/agent`, and tasks run sequentially one at a time. On mobile, tap the **☰** button in the top-left corner to open the drawer with your chat list, model usage limits, and settings. You can switch between `Auto (browser language)`, `한국어`, and `English` under **⚙ Settings → Language**.
+Conversation history is stored in `/data/app`, the CLI environment is stored in `/data/agent`, and tasks run sequentially one at a time. On mobile, tap the **☰** button in the top-left corner to open the drawer with your chat list, model usage limits, and settings. You can switch between `Auto (browser language)`, `한국어`, and `English` under **⚙ Settings → Language**. You can also switch the Enter key between sending messages (default) and inserting newlines (send via the button or `Ctrl/⌘+Enter`) under **⚙ Settings → Input**.
 
 ## Chats & Approval Modes
 

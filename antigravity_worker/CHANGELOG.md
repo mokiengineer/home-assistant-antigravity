@@ -1,3 +1,7 @@
+# 0.2.22
+
+- Added an **Input → Enter key behavior** setting under **⚙ Settings** (`localStorage` key `agy.enterMode`) to switch Enter between sending messages (`send`, default, `Shift+Enter` for newline) and inserting a newline (`newline`, send via the Send button or `Ctrl/⌘+Enter`), including mobile keyboard `enterKeyHint` synchronization and Korean/English UI & docs updates.
+
 # 0.2.21
 
 - Added detection for Google secondary account verification (`Verification Required` / `VALIDATION_REQUIRED`) across CLI JSON-RPC errors, captured `stderr` (bounded ring buffer), login PTY output after code submission, and assistant reply text so affected turns are reported as failed instead of silently completed.

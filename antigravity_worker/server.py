@@ -44,7 +44,7 @@ from login import Login
 
 
 ROOT = Path(__file__).parent
-VERSION = "0.2.21"
+VERSION = "0.2.22"
 DEFAULT_CHAT_TITLES = ("새 대화", "New chat")
 NOTIFICATION_MODES = ("all", "errors", "off")
 DEFAULT_NOTIFICATION_MODE = "errors"

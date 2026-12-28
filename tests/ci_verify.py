@@ -490,11 +490,11 @@ def test_verification_handling(acp, connections, server):
 
 def test_config_i18n_and_versions(worker_dir, server):
     config_text = (worker_dir / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.2.21"' in config_text
+    assert 'version: "0.2.22"' in config_text
     assert "- amd64" in config_text and "- aarch64" in config_text
-    assert server.VERSION == "0.2.21"
-    assert 'version="0.2.21"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
-    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.21")
+    assert server.VERSION == "0.2.22"
+    assert 'version="0.2.22"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
+    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.22")
 
     try:
         import yaml
@@ -502,7 +502,7 @@ def test_config_i18n_and_versions(worker_dir, server):
         yaml = None
     if yaml is not None:
         cfg = yaml.safe_load(config_text)
-        assert cfg["version"] == "0.2.21"
+        assert cfg["version"] == "0.2.22"
         assert "amd64" in cfg["arch"] and "aarch64" in cfg["arch"]
         assert "mcp" in cfg["options"] and "ssh" in cfg["options"]
         for name in ("en.yaml", "ko.yaml"):
