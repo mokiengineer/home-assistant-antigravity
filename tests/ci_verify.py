@@ -625,7 +625,7 @@ def test_generated_media(server):
             lines = rewritten.splitlines()
             assert re.fullmatch(rf"!\[생성된 파일\]\(api/chats/{chat}/media/[0-9a-f]{{32}}\.png\)", lines[0]), lines[0]
             assert re.fullmatch(rf"!\[생성된 파일\]\(api/chats/{chat}/media/[0-9a-f]{{32}}\.png\)", lines[1]), lines[1]
-            assert lines[2] == f"[설정]({img_cfg})"
+            assert re.fullmatch(rf"\[설정\]\(api/chats/{chat}/files/[0-9a-f]{{32}}\.yaml\)", lines[2]), lines[2]
             assert lines[3] == "![원격](https://example.com/remote.png)"
             assert lines[4] == f"![외부]({file_uri(img_outside)})"
             assert lines[5] == f"`![인라인코드]({file_uri(img_outside)})`"
@@ -663,6 +663,133 @@ def test_generated_media(server):
             w.db.close()
 
     print("PASS: generated media (detect/rewrite/capture/dedup/serve/delete)")
+
+
+def test_generated_downloads(server):
+    from urllib.parse import quote
+
+    svg_bytes = '<svg xmlns="http://www.w3.org/2000/svg"><text>한글</text></svg>'.encode("utf-8")
+    html_bytes = "<!doctype html><html><body>한글 HTML</body></html>".encode("utf-8")
+    pdf_bytes = b"%PDF-1.4\n%fake-pdf\n"
+    brain_html_bytes = "<html><body>brain artifact</body></html>".encode("utf-8")
+    new_csv_bytes = "name,value\n온도,23.5\n".encode("utf-8")
+
+    assert server.validate_download_bytes(svg_bytes, ".svg") is True
+    assert server.validate_download_bytes(html_bytes, ".html") is True
+    assert server.validate_download_bytes(pdf_bytes, ".pdf") is True
+    assert server.validate_download_bytes(b"not a pdf", ".pdf") is False
+    assert server.validate_download_bytes(b"\x00binary", ".svg") is False
+    assert server.validate_download_bytes(b"\xff\xfe", ".html") is False
+    assert server.validate_download_bytes(b"ok", ".exe") is False
+
+    cd_ko = server._content_disposition_attachment('한글 "report";\r\n.svg')
+    assert cd_ko.startswith("attachment; ") and "\r" not in cd_ko and "\n" not in cd_ko
+    assert "filename*=UTF-8''" in cd_ko
+
+    def file_uri(path):
+        posix = path.resolve().as_posix()
+        return "file://" + ("" if posix.startswith("/") else "/") + quote(posix, safe="/:")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "data"
+        chat = "b" * 32
+        ws = data / "workspaces" / chat
+        brain_dir = data / "agent" / ".gemini" / "antigravity" / "brain" / "conv1"
+        gemini_root = data / "agent" / ".gemini"
+        outside_dir = Path(tmp) / "outside"
+        allowed_tmp = Path(tmp) / "allowed_tmp"
+        (data / "app").mkdir(parents=True)
+        ws.mkdir(parents=True)
+        brain_dir.mkdir(parents=True)
+        outside_dir.mkdir(parents=True)
+        allowed_tmp.mkdir(parents=True)
+
+        svg_path = ws / "aptner_local_ai_threads.svg"
+        svg_path.write_bytes(svg_bytes)
+        html_path = ws / "aptner_local_ai_threads.html"
+        html_path.write_bytes(html_bytes)
+        brain_html = brain_dir / "out.html"
+        brain_html.write_bytes(brain_html_bytes)
+        creds = gemini_root / "oauth_creds.json"
+        creds.write_text('{"token":"SECRET"}', encoding="utf-8")
+        agents_md = ws / "AGENTS.md"
+        agents_md.write_text("# secret rules\n", encoding="utf-8")
+        dotenv = ws / ".env"
+        dotenv.write_text("KEY=SECRET\n", encoding="utf-8")
+        outside_svg = outside_dir / "outside.svg"
+        outside_svg.write_bytes(svg_bytes)
+        extra_csv = ws / "metrics.csv"
+        extra_csv.write_bytes(new_csv_bytes)
+
+        orig_gettempdir = tempfile.gettempdir
+        tempfile.gettempdir = lambda: str(allowed_tmp)
+        w = server.Worker(data, ("echo",), {}, None)
+        try:
+            with w.db:
+                w.db.execute("INSERT INTO chats(id,title) VALUES (?, 'Download Test')", (chat,))
+                w.db.execute(
+                    "INSERT INTO turns(chat,prompt,reply,status) VALUES (?, 'make files', '', 'running')",
+                    (chat,),
+                )
+            turn_id = w.read("SELECT id FROM turns WHERE chat=?", chat)[0]["id"]
+
+            reply = (
+                f"[aptner_local_ai_threads.svg]({file_uri(svg_path)})\n"
+                "[aptner_local_ai_threads.html](aptner_local_ai_threads.html)\n"
+                f"![vec]({file_uri(svg_path)})\n"
+                f"[brain]({brain_html})\n"
+                f"[creds]({creds})\n"
+                f"[rules]({agents_md})\n"
+                f"[env]({dotenv})\n"
+                f"[outside]({file_uri(outside_svg)})\n"
+                f"경로: {file_uri(extra_csv)}\n"
+            )
+            rewritten = w.rewrite_reply_media(chat, reply)
+            lines = rewritten.splitlines()
+            assert re.fullmatch(rf"\[aptner_local_ai_threads\.svg\]\(api/chats/{chat}/files/[0-9a-f]{{32}}\.svg\)", lines[0]), lines[0]
+            assert re.fullmatch(rf"\[aptner_local_ai_threads\.html\]\(api/chats/{chat}/files/[0-9a-f]{{32}}\.html\)", lines[1]), lines[1]
+            # SVG referenced with ![] still rewrites to a download link (never inline <img>)
+            assert re.fullmatch(rf"\[vec\]\(api/chats/{chat}/files/[0-9a-f]{{32}}\.svg\)", lines[2]), lines[2]
+            assert re.fullmatch(rf"\[brain\]\(api/chats/{chat}/files/[0-9a-f]{{32}}\.html\)", lines[3]), lines[3]
+            # Sensitive / disallowed paths stay untouched
+            assert lines[4] == f"[creds]({creds})"
+            assert lines[5] == f"[rules]({agents_md})"
+            assert lines[6] == f"[env]({dotenv})"
+            assert lines[7] == f"[outside]({file_uri(outside_svg)})"
+
+            w.collect_bare_reply_media(chat, rewritten)
+            downloads_json = w.serialize_turn_downloads()
+            w.write("UPDATE turns SET reply=?, downloads=?, status='completed' WHERE id=?", rewritten, downloads_json, turn_id)
+
+            snap = w.snapshot(chat)
+            downloads = snap["turns"][0]["downloads"]
+            assert [d["name"] for d in downloads] == ["metrics.csv"], downloads
+            assert downloads[0]["size"] == len(new_csv_bytes)
+
+            # Inline SVG file is downloadable with original name
+            inline_svg_name = re.search(rf"api/chats/{chat}/files/([0-9a-f]{{32}}\.svg)", lines[0]).group(1)
+            assert w.download_file(chat, inline_svg_name) == (svg_bytes, "aptner_local_ai_threads.svg")
+            assert w.download_file(chat, "../outside.svg") is None
+            assert w.download_file("c" * 32, inline_svg_name) is None
+
+            # Workspace scanner skips hidden dotfiles and AGENTS.md
+            scanned = w._scan_workspace_downloads(ws)
+            scanned_names = {Path(p).name for p in scanned}
+            assert "aptner_local_ai_threads.svg" in scanned_names
+            assert "metrics.csv" in scanned_names
+            assert "AGENTS.md" not in scanned_names
+            assert ".env" not in scanned_names
+
+            # Delete removes stored files directory
+            files_dir = data / "app" / "files" / chat
+            assert files_dir.is_dir()
+            w.delete_chat_media(chat)
+            assert not files_dir.exists()
+        finally:
+            tempfile.gettempdir = orig_gettempdir
+            w.db.close()
+
+    print("PASS: generated downloads (validate/rewrite/roots/serve/delete)")
 
 
 def test_config_i18n_and_versions(worker_dir, server):
@@ -805,6 +932,7 @@ def main():
     test_ha_worker_and_server(ha_worker, server)
     test_verification_handling(acp, connections, server)
     test_generated_media(server)
+    test_generated_downloads(server)
     test_config_i18n_and_versions(worker_dir, server)
 
     if args.in_container:

@@ -266,6 +266,45 @@ BARE_IMAGE_PATH_RE = re.compile(
     r"(?:file://(?:/|localhost/)|/(?:data|config|tmp)/)[^\s`\"'<>()\[\]]+\.(?:png|jpe?g|gif|webp)\b",
     re.IGNORECASE,
 )
+DOWNLOAD_EXTENSIONS = {
+    ".svg", ".html", ".htm", ".md", ".txt", ".yaml", ".yml", ".json", ".csv",
+    ".xml", ".css", ".js", ".py", ".sh", ".toml", ".ini", ".log", ".pdf",
+}
+MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
+MAX_TURN_FILES = 12
+FILE_URL_RE = re.compile(r"^api/chats/[0-9a-f]{32}/files/[0-9a-f]{32}\.[a-z0-9]{1,8}$")
+FILE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.[a-z0-9]{1,8}$")
+BARE_FILE_PATH_RE = re.compile(
+    r"(?:file://(?:/|localhost/)|/(?:data|config|tmp)/)[^\s`\"'<>()\[\]]+\.(?:svg|html?|md|txt|ya?ml|json|csv|xml|css|js|py|sh|toml|ini|log|pdf)\b",
+    re.IGNORECASE,
+)
+
+
+def validate_download_bytes(data, ext):
+    if not data or len(data) > MAX_DOWNLOAD_BYTES or ext not in DOWNLOAD_EXTENSIONS:
+        return False
+    if ext == ".pdf":
+        return data.startswith(b"%PDF-")
+    if b"\x00" in data:
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _content_disposition_attachment(filename):
+    cleaned = re.sub(r'[\x00-\x1f\x7f"\\/;]+', "_", str(filename or "download")).strip(" .")
+    if not cleaned:
+        cleaned = "download"
+    cleaned = cleaned[:120]
+    ascii_fallback = cleaned.encode("ascii", "ignore").decode("ascii").strip(" .")
+    if not ascii_fallback:
+        suffix = Path(cleaned).suffix.lower()
+        ascii_fallback = f"download{suffix if suffix in DOWNLOAD_EXTENSIONS else ''}"
+    encoded = quote(cleaned, safe="")
+    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
 
 
 def detect_image_type(data):
@@ -379,6 +418,11 @@ class Worker:
             CREATE TABLE IF NOT EXISTS app_notices (
                 id TEXT PRIMARY KEY, message TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS chat_files (
+                id TEXT PRIMARY KEY,
+                chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                original_name TEXT NOT NULL
+            );
         """)
         chat_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(chats)")}
         if "settings" not in chat_columns:
@@ -398,6 +442,7 @@ class Worker:
             ("diff", "TEXT NOT NULL DEFAULT ''"),
             ("verification", "TEXT NOT NULL DEFAULT ''"),
             ("media", "TEXT NOT NULL DEFAULT '[]'"),
+            ("downloads", "TEXT NOT NULL DEFAULT '[]'"),
         ):
             if column not in columns:
                 self.db.execute(f"ALTER TABLE turns ADD COLUMN {column} {spec}")
@@ -415,6 +460,9 @@ class Worker:
         self.turn_media = []
         self.turn_media_by_digest = {}
         self.turn_media_by_path = {}
+        self.turn_files = []
+        self.turn_files_by_digest = {}
+        self.turn_files_by_path = {}
         self.turn_needs_title = False
         self.title_applied = False
         self.native_active = False
@@ -832,9 +880,12 @@ class Worker:
             entry = self.store_turn_media_path(
                 chat, raw_target, alt=label, require_image_ext=not bool(bang), inline=True,
             )
-            if entry is None:
-                return match.group(0)
-            return f"![{label}]({entry['url']})"
+            if entry is not None:
+                return f"![{label}]({entry['url']})"
+            file_entry = self.store_turn_file_path(chat, raw_target, inline=True)
+            if file_entry is not None:
+                return f"[{label or file_entry['name']}]({file_entry['url']})"
+            return match.group(0)
 
         for line in lines:
             stripped = line.strip()
@@ -881,6 +932,8 @@ class Worker:
                 continue
             for match in BARE_IMAGE_PATH_RE.finditer(line):
                 self.store_turn_media_path(chat, match.group(0), require_image_ext=True, inline=False)
+            for match in BARE_FILE_PATH_RE.finditer(line):
+                self.store_turn_file_path(chat, match.group(0), inline=False)
 
     def _capture_acp_content(self, chat, obj, _depth=0):
         if _depth > 4 or obj is None:
@@ -1000,19 +1053,281 @@ class Worker:
         data, mime, _ = loaded
         return data, mime
 
+    def _allowed_download_roots(self, chat):
+        roots = []
+        candidates = (
+            self.data / "workspaces" / chat,
+            self.data / "agent" / ".gemini" / "antigravity" / "brain",
+            ha_worker.ROOT / "www",
+            Path(tempfile.gettempdir()),
+        )
+        for root in candidates:
+            try:
+                if root.exists():
+                    roots.append(root.resolve())
+            except OSError:
+                continue
+        return roots
+
+    def _resolve_local_download_path(self, chat, raw_path):
+        if not isinstance(raw_path, str):
+            return None
+        cleaned = raw_path.strip()
+        if cleaned.startswith("<") and cleaned.endswith(">"):
+            cleaned = cleaned[1:-1].strip()
+        if not cleaned or cleaned.startswith("#"):
+            return None
+        lower = cleaned.lower()
+        if lower.startswith(("http://", "https://", "mailto:", "data:")):
+            return None
+        if MEDIA_URL_RE.fullmatch(cleaned) or FILE_URL_RE.fullmatch(cleaned):
+            return None
+        workspace = self.data / "workspaces" / chat
+        candidate_strs = []
+        if lower.startswith("file://"):
+            try:
+                parsed = urlsplit(cleaned)
+            except ValueError:
+                return None
+            if parsed.netloc not in ("", "localhost"):
+                return None
+            path_part = unquote(parsed.path)
+            if os.name == "nt" and re.match(r"^/[A-Za-z]:/", path_part):
+                path_part = path_part[1:]
+            if not path_part:
+                return None
+            candidate_strs.append(path_part)
+        else:
+            is_win_drive = os.name == "nt" and bool(re.match(r"^[A-Za-z]:[\\/]", cleaned))
+            if not is_win_drive and re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", cleaned):
+                return None
+            candidate_strs.append(cleaned)
+            decoded = unquote(cleaned)
+            if decoded != cleaned:
+                candidate_strs.append(decoded)
+        roots = self._allowed_download_roots(chat)
+        try:
+            agents_md = (workspace / "AGENTS.md").resolve()
+        except OSError:
+            agents_md = None
+        for path_str in candidate_strs:
+            try:
+                candidate = Path(path_str)
+                if not candidate.is_absolute():
+                    candidate = workspace / candidate
+                if candidate.suffix.lower() not in DOWNLOAD_EXTENSIONS:
+                    continue
+                if candidate.is_symlink():
+                    continue
+                resolved = candidate.resolve()
+                if resolved.suffix.lower() not in DOWNLOAD_EXTENSIONS:
+                    continue
+                if resolved.name.startswith("."):
+                    continue
+                if agents_md is not None and resolved == agents_md:
+                    continue
+                if not any(resolved.is_relative_to(root) for root in roots):
+                    continue
+                if resolved.is_file():
+                    return resolved
+            except (OSError, ValueError):
+                continue
+        return None
+
+    def _read_verified_download_file(self, path):
+        ext = path.suffix.lower()
+        if ext not in DOWNLOAD_EXTENSIONS:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        if os.name == "nt":
+            flags |= getattr(os, "O_BINARY", 0)
+        fd = None
+        try:
+            fd = os.open(str(path), flags)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > MAX_DOWNLOAD_BYTES:
+                return None
+            chunks = []
+            total = 0
+            while total <= MAX_DOWNLOAD_BYTES:
+                chunk = os.read(fd, min(65536, MAX_DOWNLOAD_BYTES + 1 - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            if total == 0 or total > MAX_DOWNLOAD_BYTES:
+                return None
+            data = b"".join(chunks)
+        except OSError:
+            return None
+        finally:
+            if fd is not None:
+                os.close(fd)
+        if not validate_download_bytes(data, ext):
+            return None
+        return data, ext
+
+    def store_turn_file_bytes(self, chat, data, *, name="", ext="", source_key=None, inline=False):
+        if not re.fullmatch(r"[0-9a-f]{32}", chat) or not isinstance(data, (bytes, bytearray)):
+            return None
+        norm_ext = str(ext or "").lower()
+        raw = bytes(data)
+        if norm_ext not in DOWNLOAD_EXTENSIONS or not validate_download_bytes(raw, norm_ext):
+            return None
+        digest = hashlib.sha256(raw).hexdigest()
+        existing = self.turn_files_by_digest.get(digest)
+        if existing is not None:
+            if inline:
+                existing["inline"] = True
+            if source_key:
+                self.turn_files_by_path[source_key] = existing
+            return existing
+        if len(self.turn_files) >= MAX_TURN_FILES:
+            return None
+        files_dir = self.data / "app" / "files" / chat
+        files_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        filename = f"{uuid.uuid4().hex}{norm_ext}"
+        target = files_dir / filename
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=files_dir, delete=False) as output:
+                temporary = Path(output.name)
+                os.chmod(temporary, 0o600)
+                output.write(raw)
+                output.flush()
+                os.fsync(output.fileno())
+            temporary.replace(target)
+        except OSError:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            return None
+        clean_name = " ".join(str(name or "").replace("\r", " ").replace("\n", " ").split())[:120]
+        if not clean_name:
+            clean_name = filename
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO chat_files(id, chat, original_name) VALUES (?, ?, ?)",
+                (filename, chat, clean_name),
+            )
+        entry = {
+            "url": f"api/chats/{chat}/files/{filename}",
+            "name": clean_name,
+            "size": len(raw),
+            "inline": bool(inline),
+        }
+        self.turn_files.append(entry)
+        self.turn_files_by_digest[digest] = entry
+        if source_key:
+            self.turn_files_by_path[source_key] = entry
+        return entry
+
+    def store_turn_file_path(self, chat, raw_path, *, inline=False):
+        resolved = self._resolve_local_download_path(chat, raw_path)
+        if resolved is None:
+            return None
+        key = str(resolved)
+        existing = self.turn_files_by_path.get(key)
+        if existing is not None:
+            if inline:
+                existing["inline"] = True
+            return existing
+        loaded = self._read_verified_download_file(resolved)
+        if loaded is None:
+            return None
+        data, ext = loaded
+        return self.store_turn_file_bytes(
+            chat, data, name=resolved.name, ext=ext, source_key=key, inline=inline,
+        )
+
+    @staticmethod
+    def _scan_workspace_downloads(cwd):
+        found = {}
+        try:
+            root = cwd.resolve()
+        except OSError:
+            return found
+        agents_md = root / "AGENTS.md"
+        stack = [(root, 0)]
+        seen = 0
+        while stack and seen < 200:
+            directory, depth = stack.pop()
+            try:
+                entries = list(os.scandir(directory))
+            except OSError:
+                continue
+            for entry in entries:
+                seen += 1
+                if seen > 200:
+                    break
+                try:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if depth < 2 and not entry.name.startswith("."):
+                            stack.append((Path(entry.path), depth + 1))
+                    elif entry.is_file(follow_symlinks=False):
+                        path = Path(entry.path)
+                        if path.name.startswith(".") or path.suffix.lower() not in DOWNLOAD_EXTENSIONS:
+                            continue
+                        resolved = path.resolve()
+                        if resolved == agents_md or not resolved.is_relative_to(root):
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                        found[str(resolved)] = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    continue
+        return found
+
+    def serialize_turn_downloads(self):
+        items = [
+            {"url": item["url"], "name": item["name"], "size": item["size"]}
+            for item in self.turn_files
+            if not item.get("inline")
+        ]
+        return json.dumps(items, ensure_ascii=False)
+
+    def download_file(self, chat, name):
+        if not re.fullmatch(r"[0-9a-f]{32}", chat) or not FILE_NAME_RE.fullmatch(name):
+            return None
+        ext = Path(name).suffix.lower()
+        if ext not in DOWNLOAD_EXTENSIONS:
+            return None
+        rows = self.read("SELECT original_name FROM chat_files WHERE id=? AND chat=?", name, chat)
+        if not rows:
+            return None
+        files_dir = self.data / "app" / "files" / chat
+        try:
+            if not files_dir.exists() or files_dir.is_symlink():
+                return None
+            root = files_dir.resolve()
+            target = files_dir / name
+            if target.is_symlink():
+                return None
+            resolved = target.resolve()
+            if not resolved.is_relative_to(root):
+                return None
+        except OSError:
+            return None
+        loaded = self._read_verified_download_file(resolved)
+        if loaded is None:
+            return None
+        data, _ = loaded
+        return data, rows[0]["original_name"]
+
     def delete_chat_media(self, chat):
         if not re.fullmatch(r"[0-9a-f]{32}", chat):
             return
-        media_dir = self.data / "app" / "media" / chat
-        try:
-            if media_dir.exists() and not media_dir.is_symlink() and media_dir.is_dir():
-                shutil.rmtree(media_dir, ignore_errors=True)
-        except OSError:
-            return
+        for bucket in ("media", "files"):
+            target_dir = self.data / "app" / bucket / chat
+            try:
+                if target_dir.exists() and not target_dir.is_symlink() and target_dir.is_dir():
+                    shutil.rmtree(target_dir, ignore_errors=True)
+            except OSError:
+                continue
 
     def snapshot(self, chat):
         turns = [dict(row) for row in self.read(
-            "SELECT id, prompt, reply, status, detail, file_names, created_at, activity, diff, verification, media FROM turns WHERE chat=? ORDER BY id", chat
+            "SELECT id, prompt, reply, status, detail, file_names, created_at, activity, diff, verification, media, downloads FROM turns WHERE chat=? ORDER BY id", chat
         )]
         for turn in turns:
             turn["attachments"] = json.loads(turn.pop("file_names"))
@@ -1059,6 +1374,26 @@ class Worker:
                     ]
                     if valid_media:
                         turn["media"] = valid_media
+            raw_downloads = turn.pop("downloads", "[]")
+            if raw_downloads:
+                try:
+                    parsed_d = json.loads(raw_downloads)
+                except (TypeError, ValueError):
+                    parsed_d = []
+                if isinstance(parsed_d, list):
+                    valid_downloads = [
+                        {
+                            "url": item["url"],
+                            "name": str(item.get("name", ""))[:120],
+                            "size": item["size"] if type(item.get("size")) is int and item["size"] >= 0 else 0,
+                        }
+                        for item in parsed_d
+                        if isinstance(item, dict)
+                        and isinstance(item.get("url"), str)
+                        and FILE_URL_RE.fullmatch(item["url"])
+                    ]
+                    if valid_downloads:
+                        turn["downloads"] = valid_downloads
         saved_settings = self.settings(chat)
         cached_options = self.cached_config_options(chat)
         config_cached = self.has_authoritative_config_cache(chat)
@@ -1244,6 +1579,9 @@ class Worker:
         self.turn_media = []
         self.turn_media_by_digest = {}
         self.turn_media_by_path = {}
+        self.turn_files = []
+        self.turn_files_by_digest = {}
+        self.turn_files_by_path = {}
         self.title_applied = False
         self.write("UPDATE turns SET status='running' WHERE id=?", turn["id"])
         status, detail = "failed", ""
@@ -1252,6 +1590,7 @@ class Worker:
         turn_verification = ""
         turn_cwd = None
         workspace_before = {}
+        workspace_files_before = {}
         try:
             try:
                 backup = await asyncio.to_thread(ha_worker.snapshot, turn["id"])
@@ -1269,6 +1608,7 @@ class Worker:
             self.save_config_cache(turn["chat"], applied)
             self.full_turn = settings["mode"] == "full" and applied.get("mode", {}).get("current") == "full"
             workspace_before = self._scan_workspace_images(cwd)
+            workspace_files_before = self._scan_workspace_downloads(cwd)
             self.announce("요청을 확인하고 있습니다.")
             self.native_active = True
             status, detail = await self.prompt(turn)
@@ -1349,17 +1689,21 @@ class Worker:
                     for path_str, sig in self._scan_workspace_images(turn_cwd).items():
                         if workspace_before.get(path_str) != sig:
                             self.store_turn_media_path(turn["chat"], path_str, inline=False)
+                    for path_str, sig in self._scan_workspace_downloads(turn_cwd).items():
+                        if workspace_files_before.get(path_str) != sig:
+                            self.store_turn_file_path(turn["chat"], path_str, inline=False)
                 final_media = self.serialize_turn_media()
+                final_downloads = self.serialize_turn_downloads()
                 with self.db:
                     if final_reply is not None:
                         self.db.execute(
-                            "UPDATE turns SET reply=?, summary=?, status=?, detail=?, diff=?, verification=?, media=?, files='[]' WHERE id=?",
-                            (final_reply, final_summary, final_status, detail, turn_diff, turn_verification, final_media, turn["id"]),
+                            "UPDATE turns SET reply=?, summary=?, status=?, detail=?, diff=?, verification=?, media=?, downloads=?, files='[]' WHERE id=?",
+                            (final_reply, final_summary, final_status, detail, turn_diff, turn_verification, final_media, final_downloads, turn["id"]),
                         )
                     else:
                         self.db.execute(
-                            "UPDATE turns SET summary=?, status=?, detail=?, diff=?, verification=?, media=?, files='[]' WHERE id=?",
-                            (final_summary, final_status, detail, turn_diff, turn_verification, final_media, turn["id"]),
+                            "UPDATE turns SET summary=?, status=?, detail=?, diff=?, verification=?, media=?, downloads=?, files='[]' WHERE id=?",
+                            (final_summary, final_status, detail, turn_diff, turn_verification, final_media, final_downloads, turn["id"]),
                         )
                     if final_title:
                         self.db.execute(
@@ -1380,6 +1724,9 @@ class Worker:
                 self.turn_media = []
                 self.turn_media_by_digest = {}
                 self.turn_media_by_path = {}
+                self.turn_files = []
+                self.turn_files_by_digest = {}
+                self.turn_files_by_path = {}
                 self.turn_needs_title = False
                 self.title_applied = False
                 self.revision += 1
@@ -2416,6 +2763,25 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
             },
         )
 
+    async def chat_download(request):
+        chat = request.match_info["chat"]
+        name = request.match_info["name"]
+        if not worker.read("SELECT 1 FROM chats WHERE id=?", chat):
+            raise web.HTTPNotFound()
+        loaded = worker.download_file(chat, name)
+        if loaded is None:
+            raise web.HTTPNotFound()
+        data, original_name = loaded
+        return web.Response(
+            body=data,
+            content_type="application/octet-stream",
+            headers={
+                "Cache-Control": "private, max-age=86400, immutable",
+                "Content-Disposition": _content_disposition_attachment(original_name),
+                "Content-Security-Policy": "sandbox",
+            },
+        )
+
     app = web.Application(middlewares=[ingress], client_max_size=MAX_UPLOAD_BODY)
     ext_servers = load_external_mcp_servers() if external_mcp_servers is None else list(external_mcp_servers)
     if supervisor_token:
@@ -2441,6 +2807,7 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
     app.router.add_post("/api/chats", create)
     app.router.add_get("/api/chats/{chat}/state", chat_state)
     app.router.add_get("/api/chats/{chat}/media/{name}", chat_media)
+    app.router.add_get("/api/chats/{chat}/files/{name}", chat_download)
     app.router.add_post("/api/chats/{chat}/{action}", chat_action)
     app.router.add_post("/api/auth/{action}", auth)
     app.router.add_post("/api/usage", usage)

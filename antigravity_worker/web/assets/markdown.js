@@ -40,6 +40,7 @@ const markdownParser = new marked.Marked({
 const markdownInlineTags = { strong: "strong", em: "em", del: "del" };
 const markdownLinkSchemes = ["http:", "https:", "mailto:"];
 const MARKDOWN_MEDIA_RE = /^api\/chats\/[0-9a-f]{32}\/media\/[0-9a-f]{32}\.(?:png|jpg|gif|webp)$/;
+const MARKDOWN_FILE_RE = /^api\/chats\/[0-9a-f]{32}\/files\/[0-9a-f]{32}\.[a-z0-9]{1,8}$/;
 /** Return a link target that is safe to open, or nothing for any other URL. */
 function markdownUrl(href) {
   try {
@@ -83,13 +84,25 @@ function markdownInline(tokens, parent, inCell = false) {
     } else if (token.type === "checkbox") {
       parent.append(markdownCheckbox(token));
     } else if (token.type === "link") {
-      const href = markdownUrl(token.href);
-      // A target that is not a web or mail address keeps its label only.
-      const node = href
-        ? markdownLink(href, token.title)
-        : document.createElement("span");
-      parent.append(node);
-      markdownInline(token.tokens, node, inCell);
+      const rawHref = typeof token.href === "string" ? token.href : "";
+      if (MARKDOWN_FILE_RE.test(rawHref)) {
+        const node = document.createElement("a");
+        node.className = "reply-file-link";
+        node.href = rawHref;
+        node.download = "";
+        node.rel = "noreferrer noopener";
+        if (token.title) node.title = token.title;
+        parent.append(node);
+        markdownInline(token.tokens, node, inCell);
+      } else {
+        const href = markdownUrl(rawHref);
+        // A target that is not a web or mail address keeps its label only.
+        const node = href
+          ? markdownLink(href, token.title)
+          : document.createElement("span");
+        parent.append(node);
+        markdownInline(token.tokens, node, inCell);
+      }
     } else if (token.type === "image") {
       const rawHref = typeof token.href === "string" ? token.href : "";
       if (MARKDOWN_MEDIA_RE.test(rawHref)) {
@@ -107,6 +120,15 @@ function markdownInline(tokens, parent, inCell = false) {
         } else {
           parent.append(img);
         }
+      } else if (MARKDOWN_FILE_RE.test(rawHref)) {
+        const link = document.createElement("a");
+        link.className = "reply-file-link";
+        link.href = rawHref;
+        link.download = "";
+        link.rel = "noreferrer noopener";
+        if (token.title) link.title = token.title;
+        link.textContent = token.text || rawHref;
+        parent.append(link);
       } else {
         // Remote images are never loaded from a message, because a remote one
         // would tell its server that the message was read. Offer a link instead.

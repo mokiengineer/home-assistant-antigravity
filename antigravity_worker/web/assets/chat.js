@@ -478,6 +478,13 @@ function verificationFor(turn) {
   return buildVerificationCard(turn?.verification?.url || "", { showAccountButton: true });
 }
 
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function renderEmptyChat() {
   const empty = document.createElement("p");
   empty.className = "empty-state";
@@ -574,6 +581,24 @@ function render(state) {
           gallery.append(figure);
         }
         if (gallery.childElementCount) item.append(gallery);
+      }
+      if (turn.downloads?.length) {
+        const list = document.createElement("div");
+        list.className = "turn-downloads";
+        for (const file of turn.downloads) {
+          if (!file || typeof file.url !== "string" || !MARKDOWN_FILE_RE.test(file.url)) continue;
+          const link = document.createElement("a");
+          link.className = "download-chip";
+          link.href = file.url;
+          link.download = "";
+          link.rel = "noreferrer noopener";
+          const name = file.name || file.url.split("/").pop() || "";
+          link.setAttribute("aria-label", t("chat.downloadFile", { name }));
+          const sizeText = formatBytes(file.size);
+          link.textContent = "⬇ " + name + (sizeText ? ` (${sizeText})` : "");
+          list.append(link);
+        }
+        if (list.childElementCount) item.append(list);
       }
       if (turn.changes?.files?.length) item.append(diffFor(turn, busy || nextWorkerBusy));
       if (turn.verification) item.append(verificationFor(turn));
