@@ -6,7 +6,8 @@ ARG AGY_SHA512_AMD64=ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b46
 ARG AGY_URL_ARM64=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-arm/cli_linux_arm64.tar.gz
 ARG AGY_SHA512_ARM64=4ccca64dd7eb8aafcc0513350f4d7f3b46c71c2a71751eca329a0c492b4c59fe627d9e741786dcba0fb02c70143747392eb1380573ce0629690868afee409265
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl git util-linux openssh-client \
+    && apt-get install -y --no-install-recommends ca-certificates curl git util-linux openssh-client fontconfig fonts-nanum librsvg2-bin \
+    && fc-cache -f \
     && rm -rf /var/lib/apt/lists/* \
     && case "$(dpkg --print-architecture)" in \
          amd64) AGY_URL="${AGY_URL_AMD64}"; AGY_SHA512="${AGY_SHA512_AMD64}" ;; \

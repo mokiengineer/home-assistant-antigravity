@@ -1,3 +1,8 @@
+# 0.2.24
+
+- Bundled Korean TrueType fonts (`fonts-nanum`, `fontconfig`), `rsvg-convert` (`librsvg2-bin`), and `Pillow` (`13.0.0`) in the container image so the agent can patch Korean text, render SVG diagrams to PNG, and convert/edit images locally even when upstream image generation returns HTTP 503.
+- Added in-container CI verification for Korean font discovery (`fc-list`), Pillow Korean PNG rendering, and `rsvg-convert` SVG-to-PNG conversion on both `amd64` and `arm64`.
+
 # 0.2.23
 
 - Pre-populated **Chat settings** immediately for new chats using the CLI default options captured on `session/new` (`default_config_options_cache`), serving authoritative cached settings directly from snapshots and config reads without waiting for an extra CLI startup.

@@ -667,11 +667,11 @@ def test_generated_media(server):
 
 def test_config_i18n_and_versions(worker_dir, server):
     config_text = (worker_dir / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.2.23"' in config_text
+    assert 'version: "0.2.24"' in config_text
     assert "- amd64" in config_text and "- aarch64" in config_text
-    assert server.VERSION == "0.2.23"
-    assert 'version="0.2.23"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
-    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.23")
+    assert server.VERSION == "0.2.24"
+    assert 'version="0.2.24"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
+    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.24")
 
     try:
         import yaml
@@ -679,7 +679,7 @@ def test_config_i18n_and_versions(worker_dir, server):
         yaml = None
     if yaml is not None:
         cfg = yaml.safe_load(config_text)
-        assert cfg["version"] == "0.2.23"
+        assert cfg["version"] == "0.2.24"
         assert "amd64" in cfg["arch"] and "aarch64" in cfg["arch"]
         assert "mcp" in cfg["options"] and "ssh" in cfg["options"]
         for name in ("en.yaml", "ko.yaml"):
@@ -750,6 +750,32 @@ async def test_in_container_live(expect_machine, cli_update, server):
         finally:
             await runner.cleanup()
     print("PASS: aiohttp server /health returned 200 ok")
+
+    # Test bundled Korean fonts, Pillow rendering, and rsvg-convert SVG->PNG conversion
+    ko_fonts = subprocess.check_output(["fc-list", ":lang=ko"], text=True).strip()
+    assert ko_fonts, "No Korean fonts reported by fc-list :lang=ko"
+
+    from io import BytesIO
+    from PIL import Image, ImageDraw, ImageFont
+
+    nanum_ttfs = sorted(Path("/usr/share/fonts/truetype/nanum").glob("*.ttf"))
+    assert nanum_ttfs, "No Nanum TTF fonts found under /usr/share/fonts/truetype/nanum"
+    font = ImageFont.truetype(str(nanum_ttfs[0]), 24)
+    img = Image.new("RGB", (240, 64), "white")
+    ImageDraw.Draw(img).text((10, 16), "한글 테스트", fill="black", font=font)
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    assert buf.getvalue().startswith(b"\x89PNG\r\n\x1a\n")
+
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60">'
+        '<rect width="160" height="60" fill="#ffffff"/>'
+        '<text x="12" y="36" font-family="NanumGothic" font-size="20" fill="#000000">한글</text>'
+        '</svg>'
+    ).encode("utf-8")
+    rsvg_out = subprocess.check_output(["rsvg-convert", "-f", "png"], input=svg)
+    assert rsvg_out.startswith(b"\x89PNG\r\n\x1a\n")
+    print(f"PASS: Korean fonts ({nanum_ttfs[0].name}), Pillow PNG, and rsvg-convert verified")
 
 
 def main():
