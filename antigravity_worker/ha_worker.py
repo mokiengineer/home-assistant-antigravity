@@ -2,6 +2,7 @@
 import asyncio
 from datetime import datetime, timezone
 import difflib
+import fnmatch
 import hashlib
 import json
 import os
@@ -29,6 +30,130 @@ MAX_DIFF_FILES = 30
 MAX_FILE_DIFF_CHARS = 16_000
 MAX_TOTAL_DIFF_CHARS = 120_000
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+MAX_EXCLUDE_TEXT_CHARS = 8000
+MAX_EXCLUDE_PATTERNS = 200
+MAX_EXCLUDE_PATTERN_LEN = 240
+DEFAULT_BACKUP_EXCLUDES = (
+    "# 백업·변경 내역에서 제외할 /config 상대 경로 패턴 (# 주석, *, **, 폴더/ 지원)\n"
+    "**/states_cache*.json\n"
+    "**/*_cache.json\n"
+    "**/*_cache_*.json\n"
+    "zigbee2mqtt/state.json\n"
+    "zigbee2mqtt/coordinator_backup.json\n"
+)
+
+
+def escape_exclude_literal(relpath):
+    return "".join(f"[{ch}]" if ch in "*?[]" else ch for ch in relpath)
+
+
+def format_exact_exclude_pattern(relpath):
+    escaped = escape_exclude_literal(relpath)
+    return escaped if "/" in escaped else "/" + escaped
+
+
+def _compile_exclude_pattern(raw_line):
+    line = raw_line.strip()
+    if len(line) > MAX_EXCLUDE_PATTERN_LEN:
+        raise ValueError("Exclude pattern exceeds length limit")
+    if "\\" in line or any(ord(ch) < 32 or ord(ch) == 127 for ch in line):
+        raise ValueError("Exclude pattern contains disallowed characters")
+    is_dir = line.endswith("/")
+    anchored_leading = line.startswith("/")
+    trimmed = line.strip("/")
+    if not trimmed:
+        raise ValueError("Empty exclude pattern")
+    raw_parts = trimmed.split("/")
+    if any(part in ("", ".", "..") for part in raw_parts):
+        raise ValueError("Exclude pattern contains invalid path segment")
+    parts = []
+    for part in raw_parts:
+        if part == "**" and parts and parts[-1] == "**":
+            continue
+        parts.append(part)
+    if all(part in ("*", "**") for part in parts):
+        raise ValueError("Wildcard-all exclude pattern is not allowed")
+    has_internal_slash = len(raw_parts) > 1
+    if is_dir:
+        dir_parts = ("**", *parts) if (not anchored_leading and not has_internal_slash and parts[0] != "**") else tuple(parts)
+        file_parts = (*dir_parts, "**", "*")
+        return (line, file_parts, dir_parts)
+    file_parts = ("**", *parts) if (not anchored_leading and not has_internal_slash) else tuple(parts)
+    return (line, file_parts, None)
+
+
+def parse_exclude_patterns(text):
+    if not isinstance(text, str) or len(text) > MAX_EXCLUDE_TEXT_CHARS:
+        raise ValueError("Exclude rules exceed length limit")
+    compiled = []
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        compiled.append(_compile_exclude_pattern(stripped))
+        if len(compiled) > MAX_EXCLUDE_PATTERNS:
+            raise ValueError("Exclude rules exceed pattern limit")
+    return tuple(compiled)
+
+
+DEFAULT_EXCLUDE_PATTERNS = parse_exclude_patterns(DEFAULT_BACKUP_EXCLUDES)
+
+
+def _resolve_excludes(excludes):
+    if excludes is None:
+        return DEFAULT_EXCLUDE_PATTERNS
+    if isinstance(excludes, str):
+        return parse_exclude_patterns(excludes)
+    resolved = []
+    for item in excludes:
+        if isinstance(item, str):
+            stripped = item.strip()
+            if stripped and not stripped.startswith("#"):
+                resolved.append(_compile_exclude_pattern(stripped))
+        else:
+            resolved.append(item)
+    return tuple(resolved)
+
+
+def _match_segments(path_parts, pat_parts):
+    n = len(path_parts)
+    m = len(pat_parts)
+    dp = [False] * (n + 1)
+    dp[0] = True
+    for p in pat_parts:
+        if p == "**":
+            for j in range(1, n + 1):
+                dp[j] = dp[j] or dp[j - 1]
+        else:
+            new_dp = [False] * (n + 1)
+            for j in range(1, n + 1):
+                if dp[j - 1] and fnmatch.fnmatchcase(path_parts[j - 1], p):
+                    new_dp[j] = True
+            dp = new_dp
+    return dp[n]
+
+
+def is_excluded_relpath(key, excludes=None):
+    if not isinstance(key, str) or not key:
+        return False
+    patterns = _resolve_excludes(excludes)
+    if not patterns:
+        return False
+    path_parts = tuple(key.split("/"))
+    return any(_match_segments(path_parts, file_parts) for _, file_parts, _ in patterns)
+
+
+def is_excluded_dir(rel_dir, excludes=None):
+    if not isinstance(rel_dir, str) or not rel_dir:
+        return False
+    patterns = _resolve_excludes(excludes)
+    if not patterns:
+        return False
+    dir_seg_parts = tuple(rel_dir.split("/"))
+    return any(
+        dir_parts is not None and _match_segments(dir_seg_parts, dir_parts)
+        for _, _, dir_parts in patterns
+    )
 
 
 def is_tracked_relpath(key):
@@ -103,16 +228,26 @@ def _atomic_write_file(target, data):
             tmp_path.unlink(missing_ok=True)
 
 
-def inventory(archive=None):
+def inventory(archive=None, *, excludes=None):
     result = {}
     if not (ROOT / "configuration.yaml").is_file():
         raise OSError("HA configuration mount missing")
+    patterns = _resolve_excludes(excludes)
     def fail(error):
         raise error
     for folder, dirs, files in os.walk(ROOT, onerror=fail):
         base = Path(folder)
-        dirs[:] = [d for d in dirs if d not in SKIP and (not d.startswith(".") or
-                   (base == ROOT and d == ".storage")) and not (base / d).is_symlink()]
+        rel_base = "" if base == ROOT else base.relative_to(ROOT).as_posix()
+        dirs[:] = [
+            d for d in dirs
+            if d not in SKIP
+            and (not d.startswith(".") or (base == ROOT and d == ".storage"))
+            and not (base / d).is_symlink()
+            and (
+                (base == ROOT and d == ".storage")
+                or not is_excluded_dir(f"{rel_base}/{d}" if rel_base else d, patterns)
+            )
+        ]
         if base == ROOT / ".storage":
             dirs.clear()
         for name in files:
@@ -125,6 +260,8 @@ def inventory(archive=None):
             if name.lower() in SECRET_NAMES or name.startswith(".") or path.is_symlink() or not path.is_file():
                 continue
             key = path.relative_to(ROOT).as_posix()
+            if is_excluded_relpath(key, patterns):
+                continue
             data = _safe_read_file(path)
             result[key] = hashlib.sha256(data).digest()
             if archive is not None:
@@ -132,7 +269,7 @@ def inventory(archive=None):
     return result
 
 
-def snapshot(turn):
+def snapshot(turn, *, excludes=None):
     BACKUPS.mkdir(mode=0o700, exist_ok=True)
     target = BACKUPS / f"turn-{turn:012d}.zip"
     tmp_path = None
@@ -140,7 +277,7 @@ def snapshot(turn):
         with tempfile.NamedTemporaryFile(dir=BACKUPS, delete=False) as tmp:
             tmp_path = Path(tmp.name)
             with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as archive:
-                before = inventory(archive)
+                before = inventory(archive, excludes=excludes)
             tmp.flush()
             os.fsync(tmp.fileno())
         os.replace(tmp_path, target)
@@ -258,7 +395,7 @@ async def check_ha_config(token):
     return "unavailable"
 
 
-def _write_safety_snapshot():
+def _write_safety_snapshot(*, excludes=None):
     BACKUPS.mkdir(mode=0o700, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     target = BACKUPS / f"restore-{stamp}.zip"
@@ -267,7 +404,7 @@ def _write_safety_snapshot():
         with tempfile.NamedTemporaryFile(dir=BACKUPS, delete=False) as tmp:
             tmp_path = Path(tmp.name)
             with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as archive:
-                current = inventory(archive)
+                current = inventory(archive, excludes=excludes)
             tmp.flush()
             os.fsync(tmp.fileno())
         os.replace(tmp_path, target)
@@ -280,12 +417,13 @@ def _write_safety_snapshot():
     return current, target
 
 
-def restore_backup(turn_id):
+def restore_backup(turn_id, *, excludes=None):
     if type(turn_id) is not int or turn_id <= 0:
         raise ValueError("Invalid turn id")
     backup_path = BACKUPS / f"turn-{turn_id:012d}.zip"
     if backup_path.is_symlink() or not backup_path.is_file():
         raise FileNotFoundError("Backup archive not found")
+    patterns = _resolve_excludes(excludes)
     # Validate every archive entry before mutating /config.
     archive_files = {}
     with zipfile.ZipFile(backup_path, "r") as archive:
@@ -297,8 +435,10 @@ def restore_backup(turn_id):
                 raise ValueError("Backup contains disallowed path")
             if info.file_size > MAX_FILE_BYTES:
                 raise ValueError("Backup entry exceeds size limit")
+            if is_excluded_relpath(key, patterns):
+                continue
             archive_files[key] = archive.read(key)
-    current, safety_path = _write_safety_snapshot()
+    current, safety_path = _write_safety_snapshot(excludes=patterns)
     restored = 0
     removed = 0
     yaml_touched = False
@@ -312,7 +452,7 @@ def restore_backup(turn_id):
         if key.lower().endswith((".yaml", ".yml")):
             yaml_touched = True
     for key in sorted(current.keys() - archive_files.keys()):
-        if not is_tracked_relpath(key):
+        if not is_tracked_relpath(key) or is_excluded_relpath(key, patterns):
             continue
         target = _check_no_symlinks(ROOT, key)
         if target.is_file() and not target.is_symlink():
@@ -330,16 +470,16 @@ def restore_backup(turn_id):
     }
 
 
-async def restore(turn_id, token):
-    result = await asyncio.to_thread(restore_backup, turn_id)
+async def restore(turn_id, token, *, excludes=None):
+    result = await asyncio.to_thread(restore_backup, turn_id, excludes=excludes)
     yaml_touched = result.pop("yaml_touched", False)
     result["check"] = await check_ha_config(token) if yaml_touched else "skipped"
     return result
 
 
-async def finish(snapshot_data, token):
+async def finish(snapshot_data, token, *, excludes=None):
     before, path = snapshot_data
-    after = await asyncio.to_thread(inventory)
+    after = await asyncio.to_thread(inventory, excludes=excludes)
     changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
     if not changed:
         path.unlink(missing_ok=True)

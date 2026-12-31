@@ -87,11 +87,14 @@ let lastSettingsState;
 let lastVersionState;
 let lastAuthStatus = "";
 let lastInstructionsAction = "";
+let lastBackupExcludesAction = "";
 let lastNotificationMode = "errors";
 let lastNotificationsAction = "";
 const openActivity = new Set();
 const openDiffs = new Set();
 const restoreResults = new Map();
+const excludingPaths = new Set();
+const excludeFeedback = new Map();
 let restoringTurn = null;
 const settingKeys = ["model", "thought_level", "mode"];
 const orchestratorKeys = [
@@ -330,6 +333,16 @@ function diffFor(turn, isBusy = chatBusy || workerBusy) {
     body.append(statusBar);
   }
 
+  const exFeedback = excludeFeedback.get(turn.id);
+  if (exFeedback) {
+    const statusBar = document.createElement("div");
+    statusBar.className = exFeedback.ok ? "diff-restore-status" : "diff-restore-status error";
+    statusBar.textContent = exFeedback.ok
+      ? t(exFeedback.already ? "diff.excludeAlready" : "diff.excludeDone", { path: exFeedback.path })
+      : exFeedback.message;
+    body.append(statusBar);
+  }
+
   const statusLabels = {
     added: t("diff.statusAdded"),
     modified: t("diff.statusModified"),
@@ -356,7 +369,44 @@ function diffFor(turn, isBusy = chatBusy || workerBusy) {
     delSpan.className = "del";
     delSpan.textContent = `-${file.removed || 0}`;
     stats.append(addSpan, delSpan);
-    head.append(badge, pathEl, stats);
+    const excludeBtn = document.createElement("button");
+    excludeBtn.type = "button";
+    const isExcluded = Boolean(file.excluded);
+    const isExcluding = excludingPaths.has(file.path);
+    excludeBtn.className = isExcluded ? "diff-exclude-btn excluded" : "diff-exclude-btn";
+    excludeBtn.textContent = isExcluded ? t("diff.excluded") : isExcluding ? t("diff.excluding") : t("diff.exclude");
+    excludeBtn.title = isExcluded ? t("diff.excludedTitle") : t("diff.excludeTitle", { path: file.path });
+    excludeBtn.disabled = isExcluded || isExcluding;
+    excludeBtn.onclick = async () => {
+      if (isExcluded || excludingPaths.has(file.path)) return;
+      if (!window.confirm(t("diff.excludeConfirm", { path: file.path }))) return;
+      excludingPaths.add(file.path);
+      excludeFeedback.delete(turn.id);
+      if (lastState) render(lastState);
+      try {
+        const result = await api("backup-excludes", { add: file.path });
+        if (lastState && Array.isArray(lastState.turns)) {
+          for (const turnItem of lastState.turns) {
+            if (Array.isArray(turnItem?.changes?.files)) {
+              for (const f of turnItem.changes.files) {
+                if (f.path === file.path) f.excluded = true;
+              }
+            }
+          }
+        }
+        if (byId("preferences").open && typeof result.text === "string") {
+          byId("backup-excludes").value = result.text;
+        }
+        excludeFeedback.set(turn.id, { ok: true, path: file.path, already: Boolean(result.already_excluded) });
+        await syncNow();
+      } catch (error) {
+        excludeFeedback.set(turn.id, { ok: false, message: error.message });
+      } finally {
+        excludingPaths.delete(file.path);
+        if (lastState) render(lastState);
+      }
+    };
+    head.append(badge, pathEl, stats, excludeBtn);
     card.append(head);
 
     if (file.binary) {
@@ -1204,6 +1254,8 @@ byId("open-preferences").onclick = report(async () => {
   byId("preferences").showModal();
   byId("instructions-status").textContent = "";
   lastInstructionsAction = "";
+  byId("backup-excludes-status").textContent = "";
+  lastBackupExcludesAction = "";
   byId("notifications-status").textContent = "";
   lastNotificationsAction = "";
   const notifySelect = byId("task-notifications");
@@ -1216,6 +1268,8 @@ byId("open-preferences").onclick = report(async () => {
     .catch((error) => { byId("account-status").textContent = error.message; });
   const rules = api("instructions").then(({ text }) => { byId("instructions").value = text; })
     .catch((error) => { byId("instructions-status").textContent = error.message; });
+  const backupExcludes = api("backup-excludes").then(({ text }) => { byId("backup-excludes").value = text; })
+    .catch((error) => { byId("backup-excludes-status").textContent = error.message; });
   const notifications = api("notifications").then(({ mode }) => {
     lastNotificationMode = mode;
     notifySelect.value = mode;
@@ -1224,7 +1278,7 @@ byId("open-preferences").onclick = report(async () => {
   }).finally(() => {
     notifySelect.disabled = false;
   });
-  await Promise.all([account, rules, notifications, refreshCLI()]);
+  await Promise.all([account, rules, backupExcludes, notifications, refreshCLI()]);
 });
 
 byId("close-preferences").onclick = () => byId("preferences").close();
@@ -1315,6 +1369,26 @@ async function updateInstructions(reset) {
 
 byId("save-instructions").onclick = () => updateInstructions(false);
 byId("reset-instructions").onclick = () => updateInstructions(true);
+
+async function updateBackupExcludes(reset) {
+  const status = byId("backup-excludes-status");
+  try {
+    const result = await api(
+      "backup-excludes",
+      reset ? { reset: true } : { text: byId("backup-excludes").value },
+    );
+    byId("backup-excludes").value = result.text;
+    lastBackupExcludesAction = reset ? "restored" : "saved";
+    status.textContent = reset ? t("prefs.backupExcludesRestored") : t("prefs.backupExcludesSaved");
+    void syncNow();
+  } catch (error) {
+    lastBackupExcludesAction = "";
+    status.textContent = error.message;
+  }
+}
+
+byId("save-backup-excludes").onclick = () => updateBackupExcludes(false);
+byId("reset-backup-excludes").onclick = () => updateBackupExcludes(true);
 byId("task-notifications").onchange = async (event) => {
   const select = event.target;
   const status = byId("notifications-status");
@@ -1470,6 +1544,8 @@ function applyLanguage() {
   }
   if (lastInstructionsAction === "saved") byId("instructions-status").textContent = t("prefs.instructionsSaved");
   else if (lastInstructionsAction === "restored") byId("instructions-status").textContent = t("prefs.instructionsRestored");
+  if (lastBackupExcludesAction === "saved") byId("backup-excludes-status").textContent = t("prefs.backupExcludesSaved");
+  else if (lastBackupExcludesAction === "restored") byId("backup-excludes-status").textContent = t("prefs.backupExcludesRestored");
   if (lastNotificationsAction === "saved") byId("notifications-status").textContent = t("prefs.notificationsSaved");
   if (lastSettingsState) {
     renderSettings(lastSettingsState.options, lastSettingsState.deferred, lastSettingsState.warning);

@@ -129,6 +129,8 @@ article>small{display:block;margin-top:.55rem;font-size:.73rem;line-height:1.4;o
 .diff-stats{display:flex;gap:.35rem;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.73rem;flex:none}
 .diff-stats .add{color:var(--diff-add-fg)}
 .diff-stats .del{color:var(--diff-del-fg)}
+.diff-exclude-btn{font-size:.71rem;padding:.18rem .52rem;border-radius:999px;background:var(--surface);color:var(--muted);flex:none;line-height:1.3}
+.diff-exclude-btn.excluded{background:transparent;border-style:dashed;color:var(--muted);opacity:.75}
 .diff-code{margin:0;padding:.35rem 0;overflow-x:auto;background:var(--surface);border-top:1px solid var(--border);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.76rem;line-height:1.45}
 .diff-line{display:block;padding:0 .7rem;white-space:pre;min-width:max-content}
 .diff-line.diff-hunk{background:var(--fill);color:var(--accent)}
@@ -163,7 +165,7 @@ summary{cursor:pointer}
 .settings-section-title{margin:0;font-size:.78rem;font-weight:600;color:var(--muted)}
 #orchestrator-note{display:block;font-size:.78rem;color:var(--muted);line-height:1.4}
 #settings-status,#approval-note{display:block;font-size:.8rem;color:var(--muted);line-height:1.4;margin:.35rem 0}
-#settings-status:empty,#usage-status:empty,#instructions-status:empty,#notifications-status:empty,#cli-status:empty{display:none}
+#settings-status:empty,#usage-status:empty,#instructions-status:empty,#backup-excludes-status:empty,#notifications-status:empty,#cli-status:empty{display:none}
 #usage{border:1px solid var(--border);border-radius:.75rem;background:var(--surface);padding:.5rem .65rem;font-size:.78rem}
 #usage summary{font-weight:600;color:var(--text)}
 #usage[open]{max-height:30dvh;overflow:auto}

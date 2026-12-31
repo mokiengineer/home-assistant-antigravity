@@ -794,11 +794,11 @@ def test_generated_downloads(server):
 
 def test_config_i18n_and_versions(worker_dir, server):
     config_text = (worker_dir / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.2.26"' in config_text
+    assert 'version: "0.2.27"' in config_text
     assert "- amd64" in config_text and "- aarch64" in config_text
-    assert server.VERSION == "0.2.26"
-    assert 'version="0.2.26"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
-    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.26")
+    assert server.VERSION == "0.2.27"
+    assert 'version="0.2.27"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
+    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.27")
 
     try:
         import yaml
@@ -806,7 +806,7 @@ def test_config_i18n_and_versions(worker_dir, server):
         yaml = None
     if yaml is not None:
         cfg = yaml.safe_load(config_text)
-        assert cfg["version"] == "0.2.26"
+        assert cfg["version"] == "0.2.27"
         assert "amd64" in cfg["arch"] and "aarch64" in cfg["arch"]
         assert "mcp" in cfg["options"] and "ssh" in cfg["options"]
         for name in ("en.yaml", "ko.yaml"):
@@ -1136,6 +1136,178 @@ def test_sticky_model_inheritance(server):
     print("PASS: sticky model inheritance (fresh install/mru/orchestrator/cli update/logout)")
 
 
+def test_backup_exclusions(ha_worker, server):
+    # 1. Built-in default patterns
+    defaults = ha_worker.DEFAULT_EXCLUDE_PATTERNS
+    for path in (
+        "homenet2mqtt/states_cache_kocom_main.json",
+        "foo/bar_cache.json",
+        "foo/bar_cache_v2.json",
+        "zigbee2mqtt/state.json",
+        "zigbee2mqtt/coordinator_backup.json",
+    ):
+        assert ha_worker.is_excluded_relpath(path, defaults) is True, f"Expected excluded: {path}"
+    for path in (
+        "configuration.yaml",
+        "homenet2mqtt/config.yaml",
+        "zigbee2mqtt/configuration.yaml",
+        "custom_components/demo/manifest.json",
+        ".storage/lovelace",
+    ):
+        assert ha_worker.is_excluded_relpath(path, defaults) is False, f"Expected kept: {path}"
+
+    # 2. Custom pattern syntax & literal escaping
+    custom = ha_worker.parse_exclude_patterns(
+        "# comment line\n"
+        "\n"
+        "homenet2mqtt/custom.json\n"
+        "/runtime.json\n"
+        "*.tmp.json\n"
+        "noisy_dir/\n"
+        "a/b/\n"
+        "deep/**/state_*.json\n"
+        + ha_worker.format_exact_exclude_pattern("packages/test[1].json") + "\n"
+    )
+    assert ha_worker.is_excluded_relpath("homenet2mqtt/custom.json", custom) is True
+    assert ha_worker.is_excluded_relpath("other/custom.json", custom) is False
+    assert ha_worker.is_excluded_relpath("runtime.json", custom) is True
+    assert ha_worker.is_excluded_relpath("sub/runtime.json", custom) is False
+    assert ha_worker.is_excluded_relpath("x/y.tmp.json", custom) is True
+    assert ha_worker.is_excluded_dir("noisy_dir", custom) is True
+    assert ha_worker.is_excluded_dir("sub/noisy_dir", custom) is True
+    assert ha_worker.is_excluded_relpath("noisy_dir/nested/file.json", custom) is True
+    assert ha_worker.is_excluded_dir("a/b", custom) is True
+    assert ha_worker.is_excluded_dir("x/a/b", custom) is False
+    assert ha_worker.is_excluded_relpath("a/b/c.yaml", custom) is True
+    assert ha_worker.is_excluded_relpath("deep/state_1.json", custom) is True
+    assert ha_worker.is_excluded_relpath("deep/x/y/state_2.json", custom) is True
+    assert ha_worker.is_excluded_relpath("packages/test[1].json", custom) is True
+    assert ha_worker.is_excluded_relpath("packages/test1.json", custom) is False
+
+    # 3. Validation errors
+    for bad in ("../escape.yaml", "a\\b.json", "bad\x00.json", "*", "**", "**/*", "/*", "*/"):
+        try:
+            ha_worker.parse_exclude_patterns(bad)
+            raise AssertionError(f"Expected ValueError for bad pattern: {bad!r}")
+        except ValueError:
+            pass
+    try:
+        ha_worker.parse_exclude_patterns("a" * (ha_worker.MAX_EXCLUDE_TEXT_CHARS + 1))
+        raise AssertionError("Expected ValueError for oversized exclude text")
+    except ValueError:
+        pass
+    try:
+        ha_worker.parse_exclude_patterns(
+            "\n".join(f"dir/file_{i}.json" for i in range(ha_worker.MAX_EXCLUDE_PATTERNS + 1))
+        )
+        raise AssertionError("Expected ValueError for too many exclude patterns")
+    except ValueError:
+        pass
+
+    # 4 & 5. Turn lifecycle & backward-compatible restore_backup
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "config"
+        backups = Path(tmp) / "backups"
+        (root / "homenet2mqtt").mkdir(parents=True)
+        (root / "configuration.yaml").write_text("homeassistant:\n  name: Orig\n", encoding="utf-8")
+        cache_file = root / "homenet2mqtt" / "states_cache_kocom_main.json"
+        cache_file.write_text('{"state": 1}\n', encoding="utf-8")
+
+        old_root, old_backups = ha_worker.ROOT, ha_worker.BACKUPS
+        ha_worker.ROOT = root
+        ha_worker.BACKUPS = backups
+        try:
+            # Mutating only an excluded cache file yields no diff and cleans up turn zip
+            snap = ha_worker.snapshot(10, excludes=defaults)
+            cache_file.write_text('{"state": 2}\n', encoding="utf-8")
+            note, failed, diff_data = asyncio.run(ha_worker.finish(snap, None, excludes=defaults))
+            assert (note, failed, diff_data) == ("", False, None)
+            assert not snap[1].exists()
+
+            # Backward-compatible restore: snapshot #1 taken with no excludes includes cache file
+            ha_worker.snapshot(1, excludes=())
+            (root / "configuration.yaml").write_text("homeassistant:\n  name: Changed\n", encoding="utf-8")
+            cache_file.write_text('{"state": 99}\n', encoding="utf-8")
+            extra_cache = root / "homenet2mqtt" / "states_cache_extra.json"
+            extra_cache.write_text('{"extra": true}\n', encoding="utf-8")
+            res = ha_worker.restore_backup(1, excludes=defaults)
+            assert res["restored"] == 1 and res["removed"] == 0
+            assert (root / "configuration.yaml").read_text(encoding="utf-8") == "homeassistant:\n  name: Orig\n"
+            assert cache_file.read_text(encoding="utf-8") == '{"state": 99}\n'
+            assert extra_cache.is_file()
+
+            # Disallowed secret path in archive still fails security validation
+            bad_zip = backups / "turn-000000000002.zip"
+            with zipfile.ZipFile(bad_zip, "w") as z:
+                z.writestr("secrets.yaml", "evil")
+            try:
+                ha_worker.restore_backup(2, excludes=defaults)
+                raise AssertionError("Expected ValueError for disallowed archive entry")
+            except ValueError:
+                pass
+        finally:
+            ha_worker.ROOT = old_root
+            ha_worker.BACKUPS = old_backups
+
+        # 6. Worker settings, add_backup_exclude, and snapshot annotation
+        data = Path(tmp) / "data"
+        (data / "app").mkdir(parents=True)
+        (data / "agent").mkdir(parents=True)
+        w = server.Worker(data, ("echo",), {}, None)
+        try:
+            assert w.backup_excludes() == ha_worker.DEFAULT_BACKUP_EXCLUDES
+            # Saving empty string must persist "" rather than falling back to defaults
+            empty_res = w.set_backup_excludes("")
+            assert empty_res == {"text": "", "patterns": []}
+            assert w.backup_excludes() == ""
+            assert w.backup_exclude_patterns() == ()
+
+            reset_res = w.reset_backup_excludes()
+            assert reset_res["text"] == ha_worker.DEFAULT_BACKUP_EXCLUDES
+            assert len(reset_res["patterns"]) == len(defaults)
+
+            rev_before = w.revision
+            added = w.add_backup_exclude("homenet2mqtt/custom.json")
+            assert added["added"] is True and added["already_excluded"] is False
+            assert w.revision > rev_before
+            assert "homenet2mqtt/custom.json" in added["patterns"]
+            again = w.add_backup_exclude("homenet2mqtt/custom.json")
+            assert again["added"] is False and again["already_excluded"] is True
+
+            root_added = w.add_backup_exclude("runtime.json")
+            assert root_added["added"] is True and "/runtime.json" in root_added["patterns"]
+
+            for bad_path in ("secrets.yaml", "../x.yaml"):
+                try:
+                    w.add_backup_exclude(bad_path)
+                    raise AssertionError(f"Expected APIError for {bad_path!r}")
+                except server.APIError as err:
+                    assert err.status == 400 and err.code == "invalid_backup_exclude"
+
+            diff_json = json.dumps({
+                "backup": "turn-000000000001.zip",
+                "total": 2,
+                "truncated": False,
+                "files": [
+                    {"path": "homenet2mqtt/custom.json", "status": "modified", "added": 1, "removed": 1, "binary": False, "truncated": False, "diff": ""},
+                    {"path": "configuration.yaml", "status": "modified", "added": 1, "removed": 1, "binary": False, "truncated": False, "diff": ""},
+                ],
+            })
+            with w.db:
+                w.db.execute("INSERT INTO chats(id,title) VALUES ('c-ex','Exclude Test')")
+                w.db.execute(
+                    "INSERT INTO turns(chat,prompt,reply,status,diff) VALUES ('c-ex','hi','ok','completed',?)",
+                    (diff_json,),
+                )
+            snap = w.snapshot("c-ex")
+            by_path = {f["path"]: f["excluded"] for f in snap["turns"][0]["changes"]["files"]}
+            assert by_path == {"homenet2mqtt/custom.json": True, "configuration.yaml": False}
+        finally:
+            w.db.close()
+
+    print("PASS: backup exclusions (defaults/syntax/validation/lifecycle/restore/worker)")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--in-container", action="store_true")
@@ -1161,6 +1333,7 @@ def main():
     test_connections(connections)
     test_ha_file_guard(ha_file_guard, code_dir)
     test_ha_worker_and_server(ha_worker, server)
+    test_backup_exclusions(ha_worker, server)
     test_sticky_model_inheritance(server)
     test_verification_handling(acp, connections, server)
     test_generated_media(server)
