@@ -1,3 +1,19 @@
+# 0.2.27
+
+### 한국어
+
+- `homenet2mqtt/states_cache_kocom_main.json` 같은 런타임 캐시·상태 파일이 불필요하게 백업·Diff에 잡히지 않도록 내장 기본 제외 패턴(`**/states_cache*.json`, `**/*_cache.json`, `**/*_cache_*.json`, `zigbee2mqtt/state.json`, `zigbee2mqtt/coordinator_backup.json`)을 추가했습니다.
+- **⚙ 설정 → 백업 제외 규칙**에서 사용자 지정 제외 패턴(`#` 주석, `*`, `**`, `폴더/`)을 편집·초기화할 수 있게 했으며, 저장 즉시 앱 재시작 없이 다음 백업과 Diff 표시에 반영됩니다.
+- 변경 내역(Diff) 뷰어의 각 파일 옆에 **백업 제외** 버튼을 추가해 한 번의 클릭으로 해당 경로를 제외 규칙에 추가할 수 있습니다.
+- 기존 백업 복원 시 보안 허용 검증과 제외 규칙 필터를 분리해, 제외 규칙 추가 전에 만들어진 오래된 백업도 오류 없이 제외된 파일을 건너뛰고(덮어쓰기·삭제 생략) 안전하게 복원하도록 개선했습니다.
+
+### English
+
+- Added built-in default backup exclusion patterns (`**/states_cache*.json`, `**/*_cache.json`, `**/*_cache_*.json`, `zigbee2mqtt/state.json`, `zigbee2mqtt/coordinator_backup.json`) so runtime cache and state files such as `homenet2mqtt/states_cache_kocom_main.json` do not create noisy diffs or consume snapshot slots.
+- Added **⚙ Settings → Backup exclusions** to edit or reset user-defined exclusion patterns (supporting `#` comments, `*`, `**`, and `folder/`) with immediate effect and no app restart required.
+- Added a one-click **Exclude** button next to each file inside the Changes (Diff) viewer to append that path to the exclusion rules.
+- Separated the restore security allowlist from exclusion filtering so restoring older backups created before a rule was added skips excluded files cleanly without overwriting or deleting current runtime cache files.
+
 # 0.2.26
 
 ### 한국어

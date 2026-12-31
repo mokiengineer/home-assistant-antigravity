@@ -48,7 +48,7 @@ from login import Login
 
 
 ROOT = Path(__file__).parent
-VERSION = "0.2.26"
+VERSION = "0.2.27"
 DEFAULT_CHAT_TITLES = ("새 대화", "New chat")
 NOTIFICATION_MODES = ("all", "errors", "off")
 DEFAULT_NOTIFICATION_MODE = "errors"
@@ -664,6 +664,81 @@ class Worker:
         if mode == "errors":
             return status in ("failed", "interrupted")
         return False
+
+    def backup_excludes(self):
+        rows = self.read("SELECT value FROM app_settings WHERE key='backup_excludes'")
+        return rows[0]["value"] if rows else ha_worker.DEFAULT_BACKUP_EXCLUDES
+
+    def backup_exclude_patterns(self):
+        try:
+            return ha_worker.parse_exclude_patterns(self.backup_excludes())
+        except ValueError:
+            return ha_worker.DEFAULT_EXCLUDE_PATTERNS
+
+    def set_backup_excludes(self, raw_text):
+        if not isinstance(raw_text, str):
+            raise APIError(400, "백업 제외 규칙 형식이 올바르지 않습니다.", "invalid_backup_exclude")
+        try:
+            raw_text.encode("utf-8")
+        except UnicodeError:
+            raise APIError(400, "백업 제외 규칙 형식이 올바르지 않습니다.", "invalid_backup_exclude") from None
+        normalized = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+        if len(normalized) > ha_worker.MAX_EXCLUDE_TEXT_CHARS:
+            raise APIError(400, "백업 제외 규칙이 최대 길이 또는 개수를 초과했습니다.", "backup_exclude_limit")
+        try:
+            patterns = ha_worker.parse_exclude_patterns(normalized)
+        except ValueError as error:
+            code = "backup_exclude_limit" if "limit" in str(error).lower() else "invalid_backup_exclude"
+            msg = (
+                "백업 제외 규칙이 최대 길이 또는 개수를 초과했습니다."
+                if code == "backup_exclude_limit"
+                else "백업 제외 규칙 형식이 올바르지 않습니다."
+            )
+            raise APIError(400, msg, code) from None
+        saved_text = (normalized.rstrip("\n") + "\n") if normalized.strip() else ""
+        self.write("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('backup_excludes',?)", saved_text)
+        return {"text": saved_text, "patterns": [raw for raw, _, _ in patterns]}
+
+    def reset_backup_excludes(self):
+        text = ha_worker.DEFAULT_BACKUP_EXCLUDES
+        patterns = ha_worker.parse_exclude_patterns(text)
+        self.write("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('backup_excludes',?)", text)
+        return {"text": text, "patterns": [raw for raw, _, _ in patterns]}
+
+    def add_backup_exclude(self, relpath):
+        if not isinstance(relpath, str) or not ha_worker.is_tracked_relpath(relpath):
+            raise APIError(400, "백업 제외 경로가 올바르지 않습니다.", "invalid_backup_exclude")
+        current_text = self.backup_excludes()
+        patterns = self.backup_exclude_patterns()
+        if ha_worker.is_excluded_relpath(relpath, patterns):
+            return {
+                "text": current_text,
+                "patterns": [raw for raw, _, _ in patterns],
+                "added": False,
+                "already_excluded": True,
+            }
+        rule = ha_worker.format_exact_exclude_pattern(relpath)
+        normalized = current_text.replace("\r\n", "\n").replace("\r", "\n")
+        if normalized and not normalized.endswith("\n"):
+            normalized += "\n"
+        new_text = normalized + rule + "\n"
+        try:
+            new_patterns = ha_worker.parse_exclude_patterns(new_text)
+        except ValueError as error:
+            code = "backup_exclude_limit" if "limit" in str(error).lower() else "invalid_backup_exclude"
+            msg = (
+                "백업 제외 규칙이 최대 길이 또는 개수를 초과했습니다."
+                if code == "backup_exclude_limit"
+                else "백업 제외 규칙 형식이 올바르지 않습니다."
+            )
+            raise APIError(400, msg, code) from None
+        self.write("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('backup_excludes',?)", new_text)
+        return {
+            "text": new_text,
+            "patterns": [raw for raw, _, _ in new_patterns],
+            "added": True,
+            "already_excluded": False,
+        }
 
     def workspace_instructions(self):
         rules = self.instructions()
@@ -1329,6 +1404,7 @@ class Worker:
         turns = [dict(row) for row in self.read(
             "SELECT id, prompt, reply, status, detail, file_names, created_at, activity, diff, verification, media, downloads FROM turns WHERE chat=? ORDER BY id", chat
         )]
+        exclude_patterns = None
         for turn in turns:
             turn["attachments"] = json.loads(turn.pop("file_names"))
             turn["activity"] = json.loads(turn["activity"])
@@ -1345,6 +1421,13 @@ class Worker:
                         parsed["backup_available"] = not backup_path.is_symlink() and backup_path.is_file()
                     else:
                         parsed["backup_available"] = False
+                    diff_files = parsed.get("files")
+                    if isinstance(diff_files, list) and diff_files:
+                        if exclude_patterns is None:
+                            exclude_patterns = self.backup_exclude_patterns()
+                        for entry in diff_files:
+                            if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+                                entry["excluded"] = ha_worker.is_excluded_relpath(entry["path"], exclude_patterns)
                     turn["changes"] = parsed
             raw_verification = turn.pop("verification", "")
             if raw_verification:
@@ -1591,6 +1674,7 @@ class Worker:
         self.write("UPDATE turns SET status='running' WHERE id=?", turn["id"])
         status, detail = "failed", ""
         backup = None
+        turn_excludes = self.backup_exclude_patterns()
         turn_diff = ""
         turn_verification = ""
         turn_cwd = None
@@ -1598,7 +1682,7 @@ class Worker:
         workspace_files_before = {}
         try:
             try:
-                backup = await asyncio.to_thread(ha_worker.snapshot, turn["id"])
+                backup = await asyncio.to_thread(ha_worker.snapshot, turn["id"], excludes=turn_excludes)
             except Exception:
                 raise ACPError("HA 설정 사전 백업 실패로 작업을 시작하지 않았습니다.") from None
             if self.cancelled:
@@ -1663,7 +1747,7 @@ class Worker:
                 if backup:
                     self.announce("설정 변경 여부와 검사 결과를 확인하고 있습니다.")
                     try:
-                        note, failed, diff_data = await ha_worker.finish(backup, self.ha_token)
+                        note, failed, diff_data = await ha_worker.finish(backup, self.ha_token, excludes=turn_excludes)
                         if diff_data:
                             turn_diff = json.dumps(diff_data, ensure_ascii=False)
                     except Exception:
@@ -2706,7 +2790,9 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
                 if backup_path.is_symlink() or not backup_path.is_file():
                     raise APIError(404, "보관 기간이 지나 백업 파일을 찾을 수 없습니다.", "backup_missing")
                 try:
-                    result = await ha_worker.restore(turn_id, worker.ha_token)
+                    result = await ha_worker.restore(
+                        turn_id, worker.ha_token, excludes=worker.backup_exclude_patterns(),
+                    )
                 except FileNotFoundError:
                     raise APIError(404, "보관 기간이 지나 백업 파일을 찾을 수 없습니다.", "backup_missing") from None
                 except (OSError, ValueError, zipfile.BadZipFile):
@@ -2865,6 +2951,22 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
             worker.write("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('instructions',?)", rules + "\n")
         return web.json_response({"text": worker.instructions()})
 
+    async def backup_excludes(request):
+        if request.method == "POST":
+            payload = await body(request)
+            keys = set(payload)
+            if keys == {"reset"} and payload["reset"] is True:
+                return web.json_response(worker.reset_backup_excludes())
+            if keys == {"add"} and isinstance(payload["add"], str):
+                return web.json_response(worker.add_backup_exclude(payload["add"].strip()))
+            if keys == {"text"} and isinstance(payload["text"], str):
+                return web.json_response(worker.set_backup_excludes(payload["text"]))
+            raise web.HTTPBadRequest()
+        return web.json_response({
+            "text": worker.backup_excludes(),
+            "patterns": [raw for raw, _, _ in worker.backup_exclude_patterns()],
+        })
+
     async def notifications(request):
         if request.method == "POST":
             payload = await body(request)
@@ -2953,6 +3055,8 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
     app.router.add_post("/api/usage", usage)
     app.router.add_get("/api/instructions", instructions)
     app.router.add_post("/api/instructions", instructions)
+    app.router.add_get("/api/backup-excludes", backup_excludes)
+    app.router.add_post("/api/backup-excludes", backup_excludes)
     app.router.add_get("/api/notifications", notifications)
     app.router.add_post("/api/notifications", notifications)
     app.router.add_get("/api/version", cli_version)
