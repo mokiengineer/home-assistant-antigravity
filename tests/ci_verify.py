@@ -794,11 +794,11 @@ def test_generated_downloads(server):
 
 def test_config_i18n_and_versions(worker_dir, server):
     config_text = (worker_dir / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "0.2.25"' in config_text
+    assert 'version: "0.2.26"' in config_text
     assert "- amd64" in config_text and "- aarch64" in config_text
-    assert server.VERSION == "0.2.25"
-    assert 'version="0.2.25"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
-    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.25")
+    assert server.VERSION == "0.2.26"
+    assert 'version="0.2.26"' in (worker_dir / "connections.py").read_text(encoding="utf-8")
+    assert (worker_dir / "CHANGELOG.md").read_text(encoding="utf-8").startswith("# 0.2.26")
 
     try:
         import yaml
@@ -806,7 +806,7 @@ def test_config_i18n_and_versions(worker_dir, server):
         yaml = None
     if yaml is not None:
         cfg = yaml.safe_load(config_text)
-        assert cfg["version"] == "0.2.25"
+        assert cfg["version"] == "0.2.26"
         assert "amd64" in cfg["arch"] and "aarch64" in cfg["arch"]
         assert "mcp" in cfg["options"] and "ssh" in cfg["options"]
         for name in ("en.yaml", "ko.yaml"):
@@ -905,6 +905,237 @@ async def test_in_container_live(expect_machine, cli_update, server):
     print(f"PASS: Korean fonts ({nanum_ttfs[0].name}), Pillow PNG, and rsvg-convert verified")
 
 
+def test_sticky_model_inheritance(server):
+    def make_raw_config(model_current="gemini-neon", thought_current="high", mode_current="default", include_opus=True):
+        model_choices = [
+            {"value": "gemini-neon", "name": "Gemini Neon"},
+            {"value": "gemini-helium", "name": "Gemini Helium"},
+            {"value": "orchestrator", "name": "Orchestrator (Neon)"},
+        ]
+        if include_opus:
+            model_choices.append({"value": "claude-opus", "name": "Claude Opus"})
+        return {
+            "sessionId": "sess-fake",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "type": "select",
+                    "currentValue": model_current,
+                    "options": model_choices,
+                },
+                {
+                    "id": "thought_level",
+                    "type": "select",
+                    "currentValue": thought_current,
+                    "options": [
+                        {"value": "low", "name": "Low"},
+                        {"value": "high", "name": "High"},
+                    ],
+                },
+                {
+                    "id": "mode",
+                    "type": "select",
+                    "currentValue": mode_current,
+                    "options": [
+                        {"value": "default", "name": "Default"},
+                        {"value": "accept-edits", "name": "Accept edits"},
+                    ],
+                },
+            ],
+        }
+
+    class FakeACP:
+        def __init__(self, include_opus=True):
+            self.include_opus = include_opus
+            self.calls = []
+            self.current_model = "gemini-neon"
+            self.current_thought = "high"
+            self.current_mode = "default"
+            self.closed = False
+
+        async def request(self, method, params, timeout=30):
+            self.calls.append((method, params))
+            if method == "initialize":
+                return {
+                    "protocolVersion": 1,
+                    "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"close": True}},
+                }
+            if method in ("session/new", "session/load"):
+                return make_raw_config(
+                    self.current_model, self.current_thought, self.current_mode, include_opus=self.include_opus,
+                )
+            if method == "session/set_config_option":
+                cid = params["configId"]
+                val = params["value"]
+                if cid == "model":
+                    self.current_model = val
+                elif cid == "thought_level":
+                    self.current_thought = val
+                elif cid == "mode":
+                    self.current_mode = val
+                return make_raw_config(
+                    self.current_model, self.current_thought, self.current_mode, include_opus=self.include_opus,
+                )
+            if method == "session/close":
+                return {}
+            raise AssertionError(f"Unexpected ACP method: {method}")
+
+        async def close(self):
+            self.closed = True
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "data"
+        (data / "app").mkdir(parents=True)
+        (data / "agent").mkdir(parents=True)
+        (data / "workspaces").mkdir(parents=True)
+        w = server.Worker(data, ("echo",), {}, None)
+        try:
+            # 1. Fresh install without any caches: no model leaked even if another chat writes config_options_cache
+            w.write("INSERT INTO chats(id,title,session) VALUES ('other','Other','sess-other')")
+            other_opts = server.Worker.default_options_from(make_raw_config("claude-opus", "low", "accept-edits"))
+            w.save_config_cache("other", other_opts)
+            w.remember_model_name("other", other_opts)
+
+            fresh = w.create_chat("새 대화")
+            fresh_settings = w.settings(fresh)
+            assert "model" not in fresh_settings
+            assert w.default_model_name() == ""
+            fresh_snap = w.snapshot(fresh)
+            assert fresh_snap["model_name"] == ""
+            assert "config_options" not in fresh_snap
+            assert w.has_authoritative_config_cache(fresh) is False
+
+            # 2. Fresh install with default_config_options_cache (e.g. captured via account() session/new)
+            fake_account_acp = FakeACP()
+
+            async def fake_start_agent(chat, *, orchestrator=None):
+                cwd = data / "workspaces" / chat
+                cwd.mkdir(mode=0o700, exist_ok=True)
+                return fake_account_acp, cwd
+
+            w.start_agent = fake_start_agent
+            acct = asyncio.run(w.account(logout=False))
+            assert acct["signed_in"] is True
+            assert fake_account_acp.closed is True
+            assert w.default_model_name() == "Gemini Neon"
+
+            fresh_with_default = w.create_chat("새 대화")
+            assert "model" not in w.settings(fresh_with_default)
+            default_snap = w.snapshot(fresh_with_default)
+            assert default_snap["model_name"] == "Gemini Neon"
+            assert default_snap["config_cached"] is True
+            assert default_snap["config_options"]["model"]["current"] == "gemini-neon"
+            assert default_snap["config_options"]["mode"]["current"] == "full"
+
+            # 3. Inherit most recently chatted model (orchestrator + custom thought & planner/executor, mode reset to full)
+            orch_opts = server.Worker.default_options_from(make_raw_config("orchestrator", "low", "accept-edits"))
+            orch_opts["mode"]["current"] = "accept-edits"
+            orch_choices = {
+                "orchestrator_planner_model": "Gemini Neon",
+                "orchestrator_planner_effort": "xhigh",
+                "orchestrator_executor_model": "Gemini Helium",
+                "orchestrator_executor_effort": "low",
+            }
+            w.save_last_model_preference(orch_opts, orch_choices)
+
+            # Viewing/loading an older chat on Neon does NOT overwrite last_model_settings
+            w.write("INSERT INTO chats(id,title,session) VALUES ('legacy','Legacy','sess-legacy')")
+            neon_opts = server.Worker.default_options_from(make_raw_config("gemini-neon", "high", "default"))
+            w.save_config_cache("legacy", neon_opts)
+            w.remember_model_name("legacy", neon_opts)
+
+            inherited = w.create_chat("새 대화")
+            inh_settings = w.settings(inherited)
+            assert inh_settings["model"] == "orchestrator"
+            assert inh_settings["model_name"] == "Orchestrator (Neon)"
+            assert inh_settings["thought_level"] == "low"
+            assert inh_settings["mode"] == "full"
+            assert inh_settings["orchestrator_planner_model"] == "Gemini Neon"
+            assert inh_settings["orchestrator_planner_effort"] == "xhigh"
+            assert inh_settings["orchestrator_executor_model"] == "Gemini Helium"
+            assert inh_settings["orchestrator_executor_effort"] == "low"
+            assert inh_settings["orchestrator_planner"] == "Gemini Neon (XHigh)"
+            assert inh_settings["orchestrator_executor"] == "Gemini Helium (Low)"
+
+            inh_snap = w.snapshot(inherited)
+            assert inh_snap["full_access"] is True
+            assert inh_snap["config_cached"] is True
+            assert inh_snap["model_name"] == "Orchestrator (Neon)"
+            assert inh_snap["config_options"]["model"]["current"] == "orchestrator"
+            assert inh_snap["config_options"]["thought_level"]["current"] == "low"
+            assert inh_snap["config_options"]["mode"]["current"] == "full"
+            assert inh_snap["config_options"]["orchestrator"]["planner_effort"]["current"] == "xhigh"
+
+            # 4. Switching to a non-orchestrator model strips stale orchestrator keys
+            opus_opts = server.Worker.default_options_from(make_raw_config("claude-opus", "high", "accept-edits"))
+            w.save_last_model_preference(opus_opts, inh_settings)
+            opus_chat = w.create_chat("새 대화")
+            opus_settings = w.settings(opus_chat)
+            assert opus_settings["model"] == "claude-opus"
+            assert opus_settings["model_name"] == "Claude Opus"
+            assert opus_settings["mode"] == "full"
+            for orch_key in server.ORCHESTRATOR_SETTING_KEYS:
+                assert orch_key not in opus_settings
+
+            # 5. CLI update (clear_preferred_model=False) clears option caches but keeps last_model_settings
+            server.clear_config_caches(w)
+            assert w._read_config_cache("last_model_options_cache") == {}
+            assert w._read_config_cache("default_config_options_cache") == {}
+            assert w._read_config_cache("config_options_cache") == {}
+
+            post_update = w.create_chat("새 대화")
+            assert w.settings(post_update)["model"] == "claude-opus"
+            post_snap = w.snapshot(post_update)
+            assert post_snap["model_name"] == "Claude Opus"
+            assert "config_options" not in post_snap
+            assert w.has_authoritative_config_cache(post_update) is False
+
+            # Mock ACP configure(chat, None, None) applies saved claude-opus and warms last_model_options_cache
+            fake_cfg_acp = FakeACP(include_opus=True)
+
+            async def fake_start_cfg(chat, *, orchestrator=None):
+                cwd = data / "workspaces" / chat
+                cwd.mkdir(mode=0o700, exist_ok=True)
+                return fake_cfg_acp, cwd
+
+            w.start_agent = fake_start_cfg
+            applied = asyncio.run(w.configure(post_update, None, None))
+            assert applied["model"]["current"] == "claude-opus"
+            assert any(
+                m == "session/set_config_option" and p.get("configId") == "model" and p.get("value") == "claude-opus"
+                for m, p in fake_cfg_acp.calls
+            )
+            assert w._read_config_cache("last_model_options_cache")["model"]["current"] == "claude-opus"
+
+            # Changing mode only does NOT alter last_model_settings
+            prev_pref = w._read_setting("last_model_settings")
+            asyncio.run(w.configure(post_update, "mode", "accept-edits"))
+            assert w._read_setting("last_model_settings") == prev_pref
+
+            # If a previously preferred model disappears from a newer CLI, configure falls back gracefully
+            missing_model_chat = w.create_chat("새 대화")
+            fake_missing_acp = FakeACP(include_opus=False)
+
+            async def fake_start_missing(chat, *, orchestrator=None):
+                cwd = data / "workspaces" / chat
+                cwd.mkdir(mode=0o700, exist_ok=True)
+                return fake_missing_acp, cwd
+
+            w.start_agent = fake_start_missing
+            fallback_opts = asyncio.run(w.configure(missing_model_chat, None, None))
+            assert fallback_opts["model"]["current"] == "gemini-neon"
+
+            # Logout / auth start (clear_preferred_model=True) clears last_model_settings too
+            server.clear_config_caches(w, clear_preferred_model=True)
+            assert w._read_last_model_settings() == {}
+            after_logout = w.create_chat("새 대화")
+            assert "model" not in w.settings(after_logout)
+        finally:
+            w.db.close()
+
+    print("PASS: sticky model inheritance (fresh install/mru/orchestrator/cli update/logout)")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--in-container", action="store_true")
@@ -930,6 +1161,7 @@ def main():
     test_connections(connections)
     test_ha_file_guard(ha_file_guard, code_dir)
     test_ha_worker_and_server(ha_worker, server)
+    test_sticky_model_inheritance(server)
     test_verification_handling(acp, connections, server)
     test_generated_media(server)
     test_generated_downloads(server)

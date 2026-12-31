@@ -48,7 +48,7 @@ from login import Login
 
 
 ROOT = Path(__file__).parent
-VERSION = "0.2.25"
+VERSION = "0.2.26"
 DEFAULT_CHAT_TITLES = ("새 대화", "New chat")
 NOTIFICATION_MODES = ("all", "errors", "off")
 DEFAULT_NOTIFICATION_MODE = "errors"
@@ -1397,9 +1397,14 @@ class Worker:
         saved_settings = self.settings(chat)
         cached_options = self.cached_config_options(chat)
         config_cached = self.has_authoritative_config_cache(chat)
-        model_name = saved_settings.get("model_name") if isinstance(saved_settings.get("model_name"), str) else ""
+        raw_model_name = saved_settings.get("model_name")
+        model_name = raw_model_name.strip() if isinstance(raw_model_name, str) and raw_model_name.strip() else ""
         if not model_name:
-            model_name = self.model_name_from(cached_options) or self.default_model_name()
+            model_name = self.model_name_from(cached_options)
+        if not model_name and not saved_settings.get("model"):
+            chat_row = self.read("SELECT session FROM chats WHERE id=?", chat)
+            if chat_row and not chat_row[0]["session"]:
+                model_name = self.default_model_name()
         worker_busy = bool(self.running) or bool(self.read(
             "SELECT 1 FROM turns WHERE status IN ('queued','running','cancelling') LIMIT 1"
         ))
@@ -1606,6 +1611,7 @@ class Worker:
             applied = await self.apply_settings(self.acp, self.session, result, settings)
             self.remember_model_name(turn["chat"], applied)
             self.save_config_cache(turn["chat"], applied)
+            self.save_last_model_preference(applied, settings)
             self.full_turn = settings["mode"] == "full" and applied.get("mode", {}).get("current") == "full"
             workspace_before = self._scan_workspace_images(cwd)
             workspace_files_before = self._scan_workspace_downloads(cwd)
@@ -1763,6 +1769,7 @@ class Worker:
                     "verification_required": True,
                     "verification_url": error.url,
                 }
+            self.save_default_config_cache(self.default_options_from(session))
             tier = session.get("_meta", {}).get("antigravity", {}).get("tier", {})
             if "close" in caps.get("sessionCapabilities", {}) and session.get("sessionId"):
                 try:
@@ -1890,8 +1897,121 @@ class Worker:
         except (TypeError, ValueError):
             return {}
 
+    @staticmethod
+    def _options_with_default_mode(options):
+        cleaned = normalize_config_options(options)
+        if not cleaned:
+            return {}
+        result = dict(cleaned)
+        mode = cleaned.get("mode")
+        if mode:
+            choices = list(mode["choices"])
+            if any(item["value"] == "default" for item in choices) and not any(item["value"] == "full" for item in choices):
+                choices.insert(0, {"value": "full", "name": "전체 접근"})
+            current = "full" if any(item["value"] == "full" for item in choices) else mode["current"]
+            result["mode"] = {"current": current, "choices": choices}
+        return result
+
+    def _read_last_model_settings(self):
+        raw = self._read_setting("last_model_settings")
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        model = data.get("model")
+        if not isinstance(model, str) or not model.strip():
+            return {}
+        model = model[:120]
+        saved = {"model": model}
+        model_name = data.get("model_name")
+        if isinstance(model_name, str) and model_name.strip():
+            saved["model_name"] = model_name.strip()[:120]
+        thought_level = data.get("thought_level")
+        if isinstance(thought_level, str) and thought_level.strip():
+            saved["thought_level"] = thought_level[:120]
+        if is_orchestrator_model(model, saved.get("model_name", "")):
+            for orch_key in ORCHESTRATOR_SETTING_KEYS:
+                val = data.get(orch_key)
+                if isinstance(val, str) and val.strip():
+                    saved[orch_key] = val.strip()[:120]
+        return saved
+
+    def save_last_model_preference(self, options, choices=None):
+        cleaned = normalize_config_options(options)
+        model = cleaned.get("model")
+        if not model:
+            return
+        model_val = model.get("current")
+        if not isinstance(model_val, str) or not model_val.strip():
+            return
+        if not any(item["value"] == model_val for item in model["choices"]):
+            return
+        model_val = model_val[:120]
+        model_name = self.model_name_from(cleaned)
+        pref = {"model": model_val}
+        if model_name:
+            pref["model_name"] = model_name
+        thought = cleaned.get("thought_level")
+        if thought:
+            thought_val = thought.get("current")
+            if isinstance(thought_val, str) and thought_val.strip() and any(
+                item["value"] == thought_val for item in thought["choices"]
+            ):
+                pref["thought_level"] = thought_val[:120]
+        if is_orchestrator_model(model_val, model_name):
+            orch = build_orchestrator_options(cleaned.get("model"), choices)
+            if orch is not None:
+                for subkey in ("planner_model", "planner_effort", "executor_model", "executor_effort"):
+                    val = orch[subkey]["current"]
+                    if isinstance(val, str) and val.strip():
+                        pref[f"orchestrator_{subkey}"] = val.strip()[:120]
+                for resolved_key in ("planner", "executor"):
+                    val = orch["resolved"][resolved_key]
+                    if isinstance(val, str) and val.strip():
+                        pref[f"orchestrator_{resolved_key}"] = val.strip()[:120]
+        opts_cache = self._options_with_default_mode(cleaned)
+        encoded_pref = json.dumps(pref, ensure_ascii=False)
+        encoded_cache = json.dumps(opts_cache, ensure_ascii=False) if opts_cache else ""
+        pref_changed = self._read_setting("last_model_settings") != encoded_pref
+        cache_changed = bool(encoded_cache) and self._read_setting("last_model_options_cache") != encoded_cache
+        if not pref_changed and not cache_changed:
+            return
+        with self.db:
+            if pref_changed:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('last_model_settings',?)",
+                    (encoded_pref,),
+                )
+            if cache_changed:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('last_model_options_cache',?)",
+                    (encoded_cache,),
+                )
+
+    def create_chat(self, title):
+        chat = uuid.uuid4().hex
+        title_auto = 1 if title in DEFAULT_CHAT_TITLES else 0
+        pref = self._read_last_model_settings()
+        settings_json = "{}"
+        options_cache_json = ""
+        if pref:
+            seeded = {"mode": "full", "access_v2": True, **pref}
+            settings_json = json.dumps(seeded, ensure_ascii=False)
+            cached_opts = self._read_config_cache("last_model_options_cache")
+            if cached_opts and cached_opts.get("model", {}).get("current") == pref["model"]:
+                options_cache_json = json.dumps(self._options_with_default_mode(cached_opts), ensure_ascii=False)
+        self.write(
+            "INSERT INTO chats(id, title, title_auto, settings, options_cache) VALUES (?, ?, ?, ?, ?)",
+            chat, title, title_auto, settings_json, options_cache_json,
+        )
+        return chat
+
     def default_model_name(self):
-        return self._read_setting("default_model_name") or self._read_setting("last_model_name")
+        return self._read_setting("default_model_name")
 
     def remember_model_name(self, chat, options):
         name = self.model_name_from(options)
@@ -1972,19 +2092,17 @@ class Worker:
 
     def cached_config_options(self, chat):
         base = {}
-        rows = self.read("SELECT options_cache FROM chats WHERE id=?", chat)
+        rows = self.read("SELECT session, options_cache FROM chats WHERE id=?", chat)
+        saved = self.settings(chat)
         if rows and rows[0]["options_cache"]:
             try:
                 base = normalize_config_options(json.loads(rows[0]["options_cache"]))
             except (TypeError, ValueError):
                 base = {}
-        if not base:
+        if not base and rows and not rows[0]["session"] and not saved.get("model"):
             base = self._read_config_cache("default_config_options_cache")
         if not base:
-            base = self._read_config_cache("config_options_cache")
-        if not base:
             return {}
-        saved = self.settings(chat)
         merged = {}
         for key in CONFIG_IDS:
             option = base.get(key)
@@ -2045,10 +2163,11 @@ class Worker:
                     k: option["current"] for k, option in options.items()
                     if k in CONFIG_IDS and any(item["value"] == option["current"] for item in option["choices"])
                 }
-                for orch_key in ORCHESTRATOR_SETTING_KEYS:
-                    val = choices.get(orch_key)
-                    if isinstance(val, str) and val:
-                        confirmed[orch_key] = val
+                if orch is not None:
+                    for orch_key in ORCHESTRATOR_SETTING_KEYS:
+                        val = choices.get(orch_key)
+                        if isinstance(val, str) and val:
+                            confirmed[orch_key] = val
                 model_name = self.model_name_from(options)
                 if model_name:
                     confirmed["model_name"] = model_name
@@ -2060,8 +2179,20 @@ class Worker:
                             "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('last_model_name',?)",
                             (model_name,),
                         )
+                if key in ("model", "thought_level") or key in ORCHESTRATOR_CONFIG_IDS:
+                    self.save_last_model_preference(options, choices)
             else:
                 self.remember_model_name(chat, options)
+                if not self._read_config_cache("last_model_options_cache"):
+                    pref = self._read_last_model_settings()
+                    current_model = options.get("model", {}).get("current") if isinstance(options.get("model"), dict) else None
+                    if pref and current_model == pref["model"]:
+                        warmed = self._options_with_default_mode(options)
+                        if warmed:
+                            self.write(
+                                "INSERT OR REPLACE INTO app_settings(key,value) VALUES ('last_model_options_cache',?)",
+                                json.dumps(warmed, ensure_ascii=False),
+                            )
             return options
         finally:
             await agent.close()
@@ -2252,10 +2383,21 @@ def save_account_cache(worker, cache):
             )
 
 
-def clear_config_caches(worker):
+def clear_config_caches(worker, *, clear_preferred_model=False):
+    keys = (
+        "config_options_cache",
+        "default_config_options_cache",
+        "last_model_options_cache",
+        "default_model_name",
+        "last_model_name",
+    )
+    if clear_preferred_model:
+        keys = (*keys, "last_model_settings")
+    placeholders = ",".join("?" for _ in keys)
     with worker.db:
         worker.db.execute(
-            "DELETE FROM app_settings WHERE key IN ('config_options_cache','default_config_options_cache','default_model_name','last_model_name')"
+            f"DELETE FROM app_settings WHERE key IN ({placeholders})",
+            keys,
         )
         worker.db.execute("UPDATE chats SET options_cache='' WHERE options_cache != ''")
     worker.revision += 1
@@ -2454,9 +2596,7 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
         title = value(await body(request), "title", 120)
         if worker.read("SELECT COUNT(*) AS n FROM chats")[0]["n"] >= MAX_CHATS:
             raise APIError(429, f"대화는 최대 {MAX_CHATS}개까지 보관할 수 있습니다. 오래된 대화를 삭제한 뒤 다시 시도하세요.", "chat_limit")
-        chat = uuid.uuid4().hex
-        title_auto = 1 if title in DEFAULT_CHAT_TITLES else 0
-        worker.write("INSERT INTO chats(id, title, title_auto) VALUES (?, ?, ?)", chat, title, title_auto)
+        chat = worker.create_chat(title)
         return web.json_response({"id": chat}, status=201)
 
     async def chat_action(request):
@@ -2602,7 +2742,7 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
             quota_cached_at = 0.0
             save_quota_cache(worker, None)
             save_account_cache(worker, None)
-            clear_config_caches(worker)
+            clear_config_caches(worker, clear_preferred_model=True)
             return web.json_response({"token": login.start(request[HA_USER])})
         if action == "account":
             if not cli_idle() or auxiliary.locked():
@@ -2650,7 +2790,7 @@ def create_app(data, command, *, ingress_ip="172.30.32.2", agent_env=None, agent
                 quota_cache = None
                 quota_cached_at = 0.0
                 save_quota_cache(worker, None)
-                clear_config_caches(worker)
+                clear_config_caches(worker, clear_preferred_model=True)
                 saved = {
                     "signed_in": False,
                     "tier": "",

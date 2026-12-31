@@ -1,3 +1,15 @@
+# 0.2.26
+
+### 한국어
+
+- 새 채팅이 가장 최근에 실제 채팅하거나 모델 설정을 변경한 모델(추론 강도·Orchestrator 세부 설정 포함, 승인 방식은 기본값 `전체 접근` 유지)을 생성 시점에 이어받도록 개선하고, 최초 설치 및 로그아웃/재로그인 직후에는 Antigravity CLI 기본 모델을 사용하며 `account` 확인 시 기본 모델 캐시도 함께 확보하도록 수정했습니다.
+- 다른 대화의 전역 캐시(`config_options_cache`, `last_model_name`)로 폴백해 표시와 실제 모델이 어긋나던 문제를 제거하고, 대화 전환 시 프론트엔드 모델 상태(`activeModelName`) 초기화 및 초기 스냅샷-사용 한도 동기화 순서를 정리했습니다.
+
+### English
+
+- Seeded new chats at creation time with the most recently chatted or explicitly updated model preference (including thought level and Orchestrator details, while resetting approval mode to `full`), falling back to the Antigravity CLI default model on fresh installs and after logout/login while capturing the default config cache during `account` checks.
+- Removed cross-chat fallbacks to global `config_options_cache` / `last_model_name` that caused displayed and actual models to diverge, cleared `activeModelName` unconditionally on chat switches, and sequenced usage quota loading after the initial chat state sync.
+
 # 0.2.25
 
 ### 한국어
