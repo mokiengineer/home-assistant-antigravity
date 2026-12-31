@@ -1,0 +1,56 @@
+name: "ARM64 (aarch64) Device Report / ARM64 실기기 동작 제보"
+description: "Share test results on Raspberry Pi, Home Assistant Green/Yellow, or other ARM64 devices"
+title: "[ARM64]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `aarch64` (`arm64`) support is currently verified on native GitHub Actions ARM64 runners and marked experimental. Sharing real Home Assistant OS device results helps promote ARM64 to official support!
+
+        `aarch64` (`arm64`) 지원은 현재 GitHub Actions 네이티브 ARM64 러너 CI 검증 기준으로 실험적 지원 상태입니다. 실제 기기 동작 결과를 제보해 주시면 정식 지원 전환에 큰 도움이 됩니다.
+
+  - type: input
+    id: device
+    attributes:
+      label: "Hardware / Device model / 기기 모델"
+      description: "e.g. Raspberry Pi 4 (4GB), Raspberry Pi 5 (8GB), HA Green, HA Yellow, Orange Pi, ARM VM"
+      placeholder: "Raspberry Pi 5 (8GB)"
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: "Versions / 버전 정보"
+      description: "App version, HA OS version, and HA Core version."
+      placeholder: "App 0.2.24 / HA OS 18.x / HA Core 2026.12.x"
+    validations:
+      required: true
+
+  - type: input
+    id: build_time
+    attributes:
+      label: "First-install local build time (optional) / 첫 설치 빌드 시간 (선택)"
+      placeholder: "e.g. ~3 min"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "What worked? / 정상 동작 항목"
+      options:
+        - label: "Local image build succeeded"
+        - label: "Google OAuth login worked"
+        - label: "Chat reply & tool execution worked"
+        - label: "ha-native MCP worked"
+        - label: "Pre-turn backup / Diff / Restore worked"
+        - label: "In-app CLI update check worked"
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: "Issues encountered or extra notes (optional) / 특이 사항 또는 오류 (선택)"
+      description: "Please redact any secrets, tokens, or private URLs before posting."
+    validations:
+      required: false

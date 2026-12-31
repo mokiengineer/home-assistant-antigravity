@@ -1,0 +1,61 @@
+name: "Bug report / 버그 제보"
+description: "Report a bug or unexpected behavior / 버그 또는 오작동 제보"
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do **not** paste secrets into this issue (`secrets.yaml`, OAuth codes, bearer tokens, `SUPERVISOR_TOKEN`, or private MCP URLs).
+
+        보안을 위해 `secrets.yaml`, OAuth 인증 코드, Bearer 토큰, `SUPERVISOR_TOKEN`, 비밀 MCP URL 등 민감한 정보는 제거한 뒤 작성해 주세요.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: "What happened? / 발생한 문제"
+      description: "Describe the actual behavior and what you expected to happen. / 실제 동작과 기대한 동작을 설명해 주세요."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Steps to reproduce / 재현 방법"
+      description: "How can we reproduce this issue? / 문제를 재현할 수 있는 단계를 적어 주세요."
+      placeholder: |
+        1. Open Antigravity for HA Web UI
+        2. Go to ...
+        3. See error ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: arch
+    attributes:
+      label: "Architecture / 아키텍처"
+      options:
+        - "amd64 (x86_64)"
+        - "aarch64 (arm64 - Raspberry Pi / HA Green / Yellow)"
+        - "Other / Unknown"
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: "Versions / 버전 정보"
+      description: "App version (e.g. 0.2.24), Home Assistant Core & Supervisor versions, and CLI (agy) version."
+      placeholder: "App 0.2.24 / HA Core 2026.12.x / Supervisor 2026.x / agy 1.6.4"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "App logs (optional) / 앱 로그 (선택)"
+      description: "Paste relevant log lines with secrets redacted. / 민감 정보를 가린 관련 로그를 붙여 넣어 주세요."
+      render: text
+    validations:
+      required: false
