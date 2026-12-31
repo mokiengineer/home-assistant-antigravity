@@ -51,7 +51,17 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0;height:100dvh;o
 article{margin:0 0 1.65rem}
 article>small{display:block;margin-top:.55rem;font-size:.73rem;line-height:1.4;overflow-wrap:anywhere}
 .user{width:fit-content;max-width:88%;margin:.1rem 0 1.25rem auto;background:var(--fill);border-radius:1.15rem 1.15rem .3rem 1.15rem;padding:.7rem .95rem;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
-.empty-state{color:var(--muted);text-align:center;margin:3rem auto;font-size:.92rem}
+.empty-state{max-width:680px;margin:2.2rem auto 1.25rem;text-align:center}
+.empty-title{margin:0;font-size:1.15rem;line-height:1.35;color:var(--text)}
+.empty-hint{margin:.45rem auto 1.25rem;max-width:520px;font-size:.88rem;line-height:1.5;color:var(--muted);word-break:keep-all}
+.starter-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;text-align:left}
+.starter-card{display:grid;align-content:start;gap:.3rem;width:100%;padding:.8rem .9rem;text-align:left;background:var(--sidebar);border:1px solid var(--border);border-radius:.85rem;transition:background .15s,border-color .15s}
+.starter-card:hover:not(:disabled){background:var(--fill);border-color:var(--accent)}
+.starter-title{font-weight:600;font-size:.9rem;line-height:1.35;color:var(--text)}
+.starter-prompt{font-size:.8rem;line-height:1.45;color:var(--muted);word-break:keep-all;overflow-wrap:anywhere}
+.empty-actions{margin-top:1rem;display:flex;justify-content:center}
+.empty-settings-btn{font-size:.83rem;padding:.45rem .85rem;border-radius:999px;background:var(--surface);color:var(--accent);border-color:var(--border)}
+.empty-settings-btn:hover:not(:disabled){background:var(--fill);border-color:var(--accent)}
 .reply{line-height:1.68;overflow-wrap:anywhere;font-size:.96rem}
 .reply p{margin:.55rem 0}
 .reply h1,.reply h2,.reply h3,.reply h4{margin:1.05rem 0 .45rem;line-height:1.35}
@@ -211,6 +221,11 @@ dialog textarea{display:block;width:100%;resize:vertical;margin:.35rem 0 .65rem;
   #chat-menu summary{border:0;background:transparent;min-width:2.4rem;min-height:2.4rem}
   #messages{padding:.85rem .8rem;scrollbar-gutter:auto}
   .user{max-width:92%;padding:.65rem .9rem;margin-bottom:1.1rem}
+  .empty-state{margin:.75rem auto 1rem}
+  .empty-title{font-size:1.05rem}
+  .empty-hint{margin:.35rem auto .9rem;font-size:.84rem}
+  .starter-grid{grid-template-columns:minmax(0,1fr);gap:.5rem}
+  .starter-card{padding:.7rem .8rem}
   .reply{font-size:.94rem;line-height:1.62}
   .reply ul,.reply ol{padding-inline-start:1.15rem}
   .reply ul ul,.reply ul ol,.reply ol ul,.reply ol ol{padding-inline-start:1rem}
