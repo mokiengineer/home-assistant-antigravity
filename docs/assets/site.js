@@ -36,11 +36,7 @@
 
   try {
     const saved = localStorage.getItem(THEME_KEY);
-    if (saved === "dark" || saved === "light") {
-      applyTheme(saved);
-    } else {
-      applyTheme(null);
-    }
+    applyTheme(saved === "dark" || saved === "light" ? saved : null);
   } catch {
     applyTheme(null);
   }
@@ -52,7 +48,7 @@
       try {
         localStorage.setItem(THEME_KEY, next);
       } catch {
-        // Ignore storage errors in restricted contexts.
+        // Ignore restricted storage errors.
       }
     });
   }
@@ -96,65 +92,35 @@
     });
   }
 
-  // Generic accessible tab wiring
-  function wireTabs(tabSelector, panelSelector, attrName) {
-    const tabs = Array.from(document.querySelectorAll(tabSelector));
-    const panels = Array.from(document.querySelectorAll(panelSelector));
-    if (!tabs.length || !panels.length) return;
+  // Accessible install menu tabs
+  const installTabs = Array.from(document.querySelectorAll("[data-install-tab]"));
+  const installPanels = Array.from(document.querySelectorAll("[data-install-panel]"));
 
-    function activate(value) {
-      tabs.forEach((tab) => {
-        const selected = tab.getAttribute(attrName) === value;
-        tab.setAttribute("aria-selected", String(selected));
-        tab.setAttribute("tabindex", selected ? "0" : "-1");
-      });
-      panels.forEach((panel) => {
-        const match = panel.getAttribute(panelSelector.replace(/[\[\]]/g, "")) === value;
-        panel.hidden = !match;
-      });
-    }
-
-    tabs.forEach((tab, index) => {
-      tab.addEventListener("click", () => activate(tab.getAttribute(attrName)));
-      tab.addEventListener("keydown", (event) => {
-        let nextIndex = null;
-        if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
-        if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
-        if (nextIndex !== null) {
-          event.preventDefault();
-          const nextTab = tabs[nextIndex];
-          activate(nextTab.getAttribute(attrName));
-          nextTab.focus();
-        }
-      });
+  function activateInstallTab(value) {
+    installTabs.forEach((tab) => {
+      const selected = tab.getAttribute("data-install-tab") === value;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.setAttribute("tabindex", selected ? "0" : "-1");
+    });
+    installPanels.forEach((panel) => {
+      panel.hidden = panel.getAttribute("data-install-panel") !== value;
     });
   }
 
-  wireTabs("[data-demo-tab]", "[data-demo-panel]", "data-demo-tab");
-  wireTabs("[data-install-tab]", "[data-install-panel]", "data-install-tab");
-
-  // Interactive Restore demo inside automation scenario
-  const restoreBtn = document.getElementById("demo-restore-btn");
-  const restoreStatus = document.getElementById("demo-restore-status");
-  const diffCard = document.getElementById("demo-diff-card");
-
-  if (restoreBtn && restoreStatus && diffCard) {
-    let restored = false;
-    restoreBtn.addEventListener("click", () => {
-      restored = !restored;
-      diffCard.classList.toggle("is-restored", restored);
-      restoreBtn.setAttribute("aria-pressed", String(restored));
-      if (restored) {
-        restoreBtn.textContent = restoreBtn.dataset.labelReapply || "Show edited diff again";
-        restoreStatus.textContent = restoreStatus.dataset.msgRestored || "";
-        restoreStatus.hidden = false;
-      } else {
-        restoreBtn.textContent = restoreBtn.dataset.labelRestore || "Restore before this task";
-        restoreStatus.textContent = "";
-        restoreStatus.hidden = true;
+  installTabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => activateInstallTab(tab.getAttribute("data-install-tab")));
+    tab.addEventListener("keydown", (event) => {
+      let nextIndex = null;
+      if (event.key === "ArrowRight") nextIndex = (index + 1) % installTabs.length;
+      if (event.key === "ArrowLeft") nextIndex = (index - 1 + installTabs.length) % installTabs.length;
+      if (nextIndex !== null) {
+        event.preventDefault();
+        const nextTab = installTabs[nextIndex];
+        activateInstallTab(nextTab.getAttribute("data-install-tab"));
+        nextTab.focus();
       }
     });
-  }
+  });
 
   // Copy repository URL button
   const copyBtn = document.getElementById("copy-repo-btn");
@@ -189,18 +155,44 @@
         }
         document.body.removeChild(temp);
       }
-      if (!copyStatus) return;
-      if (ok) {
-        copyStatus.textContent = copyBtn.dataset.labelCopied || "Copied";
-        copyStatus.hidden = false;
-        copyBtn.textContent = copyBtn.dataset.labelCopied || "Copied";
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          copyStatus.hidden = true;
-          copyStatus.textContent = "";
-          copyBtn.textContent = copyBtn.dataset.labelCopy || "Copy";
-        }, 2500);
-      }
+      if (!copyStatus || !ok) return;
+      const copied = copyBtn.dataset.labelCopied || "Copied";
+      copyStatus.textContent = copied;
+      copyStatus.hidden = false;
+      copyBtn.textContent = copied;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        copyStatus.hidden = true;
+        copyStatus.textContent = "";
+        copyBtn.textContent = copyBtn.dataset.labelCopy || "Copy";
+      }, 2500);
+    });
+  }
+
+  // Screenshot zoom lightbox
+  const lightbox = document.getElementById("lightbox");
+  const lightboxImg = document.getElementById("lightbox-img");
+  const lightboxCaption = document.getElementById("lightbox-caption");
+  const lightboxClose = document.getElementById("lightbox-close");
+
+  if (lightbox && lightboxImg && lightboxCaption && lightboxClose) {
+    document.querySelectorAll("[data-lightbox-src]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        lightboxImg.src = btn.getAttribute("data-lightbox-src") || "";
+        lightboxImg.alt = btn.getAttribute("data-lightbox-alt") || "";
+        lightboxCaption.textContent = btn.getAttribute("data-lightbox-caption") || "";
+        lightbox.showModal();
+      });
+    });
+
+    lightboxClose.addEventListener("click", () => lightbox.close());
+
+    lightbox.addEventListener("click", (event) => {
+      if (event.target === lightbox) lightbox.close();
+    });
+
+    lightbox.addEventListener("close", () => {
+      lightboxImg.removeAttribute("src");
     });
   }
 })();

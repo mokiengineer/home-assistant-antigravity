@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Antigravity for Home Assistant — Web Chat App (Add-on) with Auto-Backup</title>
-  <meta name="description" content="Unofficial Home Assistant App (Add-on) for Google Antigravity CLI (agy). Chat inside Home Assistant in English or Korean using your personal Google account (no API key), with automatic /config backups, diff viewer, and one-click restore.">
+  <title>Antigravity for Home Assistant — Web Chat App (Add-on)</title>
+  <meta name="description" content="Unofficial Home Assistant App (Add-on) for Google Antigravity CLI (agy). Chat in your sidebar using your personal Google account with no API key, automatic /config backups, and one-click restore.">
   <meta name="robots" content="index, follow">
   <!-- <meta name="google-site-verification" content="YOUR_GOOGLE_VERIFICATION_CODE"> -->
   <!-- <meta name="naver-site-verification" content="YOUR_NAVER_VERIFICATION_CODE"> -->
@@ -16,8 +16,8 @@
   <link rel="icon" type="image/png" href="assets/icon.png">
 
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Antigravity for Home Assistant — Web Chat App (Add-on)">
-  <meta property="og:description" content="Manage Home Assistant by chatting, not wrestling with YAML. Runs inside your sidebar with your personal Google account, automatic backups, and one-click restore.">
+  <meta property="og:title" content="Antigravity for Home Assistant">
+  <meta property="og:description" content="Manage Home Assistant by chat. Runs in your sidebar with auto-backup and one-click restore.">
   <meta property="og:url" content="https://mokiengineer.github.io/home-assistant-antigravity/">
   <meta property="og:image" content="https://mokiengineer.github.io/home-assistant-antigravity/assets/og-card.png">
   <meta property="og:image:width" content="1200">
@@ -26,8 +26,8 @@
   <meta property="og:locale:alternate" content="ko_KR">
 
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Antigravity for Home Assistant — Web Chat App (Add-on)">
-  <meta name="twitter:description" content="Dedicated Ingress web chat UI for Google Antigravity CLI inside Home Assistant, with automatic /config backups and diff restore.">
+  <meta name="twitter:title" content="Antigravity for Home Assistant">
+  <meta name="twitter:description" content="Web chat UI for Google Antigravity CLI inside Home Assistant, with auto-backup and diff restore.">
   <meta name="twitter:image" content="https://mokiengineer.github.io/home-assistant-antigravity/assets/og-card.png">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -43,13 +43,13 @@
         "@type": "SoftwareApplication",
         "name": "Antigravity for Home Assistant",
         "applicationCategory": "UtilitiesApplication",
-        "operatingSystem": "Home Assistant OS, Home Assistant Supervised (amd64, aarch64)",
+        "operatingSystem": "Home Assistant OS, Home Assistant Supervised",
         "softwareVersion": "0.2.24",
         "license": "https://opensource.org/licenses/MIT",
         "url": "https://mokiengineer.github.io/home-assistant-antigravity/",
         "downloadUrl": "https://github.com/mokiengineer/home-assistant-antigravity",
         "codeRepository": "https://github.com/mokiengineer/home-assistant-antigravity",
-        "description": "Unofficial Home Assistant App (Add-on) that runs Google Antigravity CLI behind an English/Korean Ingress web chat UI using your personal Google account, with automatic /config backups, diff viewer, and one-click restore.",
+        "description": "Unofficial Home Assistant App (Add-on) that runs Google Antigravity CLI inside your sidebar with automatic /config backups and one-click restore.",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -58,23 +58,22 @@
       },
       {
         "@type": "HowTo",
-        "name": "How to install Antigravity for Home Assistant",
-        "description": "Set up Antigravity for HA in three steps inside Home Assistant OS or Supervised.",
+        "name": "Install Antigravity for Home Assistant",
         "step": [
           {
             "@type": "HowToStep",
-            "name": "Add the repository",
-            "text": "Use the Add to Home Assistant button, or add https://github.com/mokiengineer/home-assistant-antigravity under Settings > Apps > Install app > Repositories."
+            "name": "Add repository",
+            "text": "Click Add to Home Assistant, or paste https://github.com/mokiengineer/home-assistant-antigravity into Settings > Apps > Install app > Repositories."
           },
           {
             "@type": "HowToStep",
-            "name": "Install and start the app",
-            "text": "Install Antigravity for HA and wait 1 to 3 minutes while Home Assistant builds the container locally from the official Google CLI download, then start the app."
+            "name": "Install and start",
+            "text": "Install Antigravity for HA (local build takes 1 to 3 minutes) and click Start."
           },
           {
             "@type": "HowToStep",
-            "name": "Sign in and start chatting",
-            "text": "Open Web UI from the sidebar, go to Settings > Google account, complete Sign in with Google, and open a New chat."
+            "name": "Sign in with Google",
+            "text": "Open Web UI from the sidebar, open Settings, sign in with your personal Google account, and start a new chat."
           }
         ]
       },
@@ -83,50 +82,42 @@
         "mainEntity": [
           {
             "@type": "Question",
-            "name": "Do I need a Gemini API key or paid API billing?",
+            "name": "Do I need a Gemini API key?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. You sign in with your own personal Google account that has Antigravity access. You do not need to create or pay for a separate API key."
+              "text": "No. Sign in with your personal Google account that has Antigravity access. No separate API key is needed."
             }
           },
           {
             "@type": "Question",
-            "name": "Does it work with Home Assistant Container (Docker) or Core?",
+            "name": "Does it work on Home Assistant Container (Docker)?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. Because it is a Home Assistant App (Add-on) that relies on Supervisor and Ingress, it requires Home Assistant OS or Home Assistant Supervised."
+              "text": "No. It requires Supervisor and Ingress, so use Home Assistant OS or Home Assistant Supervised."
             }
           },
           {
             "@type": "Question",
-            "name": "Why does first-time installation take 1–3 minutes?",
+            "name": "Why does first install take 1–3 minutes?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "This repository does not redistribute proprietary Google binaries. Instead, Home Assistant builds the image locally on your server, downloads the official Google Antigravity CLI, and checks its SHA-512 fingerprint."
+              "text": "No proprietary Google binaries are redistributed. Home Assistant builds the container locally and verifies the official CLI download with SHA-512."
             }
           },
           {
             "@type": "Question",
-            "name": "Does it run on Raspberry Pi or Home Assistant Green / Yellow?",
+            "name": "Does it work on Raspberry Pi or HA Green (ARM64)?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Yes, aarch64 (ARM64) builds are included and automatically verified on native GitHub Actions ARM64 runners. ARM64 is currently marked experimental while more real-device reports are collected."
+              "text": "Yes. ARM64 builds are verified on GitHub Actions ARM64 runners and remain marked experimental until more real-device reports arrive."
             }
           },
           {
             "@type": "Question",
-            "name": "What if Verification Required appears after Google sign-in?",
+            "name": "What if Verification Required appears?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Google sometimes asks first-time or flagged Antigravity accounts for an extra security check. The app detects this and shows a guided card with a verification link when available. You can also send one test prompt in the official Antigravity app, IDE extension, or local agy CLI, then sign out and back in."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Is this affiliated with Google or Home Assistant?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "No. Antigravity for Home Assistant is an independent, unofficial community project licensed under MIT. It is not affiliated with, endorsed by, or sponsored by Google or Home Assistant (Nabu Casa)."
+              "text": "First-time accounts may need a one-time Google check. Follow the link shown in the app card, or send one test prompt in the official Antigravity app, IDE extension, or local agy CLI, then sign in again."
             }
           }
         ]
@@ -136,7 +127,7 @@
   </script>
 </head>
 <body>
-  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <a class="skip-link" href="#main-content">Skip to content</a>
 
   <header class="site-header">
     <div class="container header-inner">
@@ -146,11 +137,10 @@
       </a>
 
       <nav id="site-nav" class="site-nav" aria-label="Main navigation">
-        <a class="nav-link" href="#overview">Overview</a>
-        <a class="nav-link" href="#safety">Safety</a>
+        <a class="nav-link" href="#screens">Screens</a>
         <a class="nav-link" href="#install">Install</a>
         <a class="nav-link" href="#faq">FAQ</a>
-        <a class="nav-link mobile-menu-link" href="https://github.com/mokiengineer/home-assistant-antigravity" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+        <a class="nav-link mobile-menu-link" href="https://github.com/mokiengineer/home-assistant-antigravity" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
 
       <div class="header-actions">
@@ -176,335 +166,154 @@
 
   <main id="main-content">
     <section id="top" class="hero">
-      <div class="container hero-grid">
-        <div class="hero-copy">
-          <p class="eyebrow">Unofficial Home Assistant App (Add-on)</p>
-          <h1 class="hero-title">Manage Home Assistant by chatting, not wrestling with YAML.</h1>
-          <p class="hero-subtitle">Run Google Antigravity CLI inside your Home Assistant sidebar as a calm, mobile-friendly web chat (English and Korean). Sign in with your personal Google account—no API key needed—and keep every edit reversible with automatic backups and one-click undo.</p>
-
+      <div class="container">
+        <div class="hero-top">
+          <h1 class="hero-title">Manage Home Assistant by chat</h1>
+          <p class="hero-subtitle">Run Google Antigravity CLI in your Home Assistant sidebar. Sign in with your personal Google account, no API key needed.</p>
           <div class="hero-actions">
             <a class="btn btn-primary" id="hero-install-cta" href="https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmokiengineer%2Fhome-assistant-antigravity">Add to Home Assistant</a>
-            <a class="btn btn-secondary" id="hero-guide-cta" href="#install">3-step install guide</a>
-            <a class="text-link" id="hero-github-link" href="https://github.com/mokiengineer/home-assistant-antigravity">View on GitHub</a>
+            <a class="btn btn-secondary" id="hero-guide-cta" href="#install">Install guide</a>
+            <a class="text-link" id="hero-github-link" href="https://github.com/mokiengineer/home-assistant-antigravity">GitHub</a>
           </div>
-
-          <p class="hero-meta">Home Assistant OS &amp; Supervised (Ingress) · No API key · amd64 &amp; ARM64 (experimental) · MIT open source</p>
         </div>
 
-        <div class="preview-wrap">
-          <div class="preview-tabs" role="tablist" aria-label="Example chat scenarios">
-            <button type="button" class="tab-btn" role="tab" id="tab-automation" aria-controls="panel-automation" aria-selected="true" tabindex="0" data-demo-tab="automation">Create an automation</button>
-            <button type="button" class="tab-btn" role="tab" id="tab-logs" aria-controls="panel-logs" aria-selected="false" tabindex="-1" data-demo-tab="logs">Check an error</button>
-            <button type="button" class="tab-btn" role="tab" id="tab-dashboard" aria-controls="panel-dashboard" aria-selected="false" tabindex="-1" data-demo-tab="dashboard">Tidy a dashboard</button>
-          </div>
-
-          <div class="app-window">
-            <div class="app-topbar">
-              <div class="app-topbar-title">
-                <strong>Antigravity for HA</strong>
-                <span>Sidebar web chat · English / 한국어</span>
-              </div>
-              <span class="app-mode-label">Full access</span>
-            </div>
-
-            <div id="panel-automation" role="tabpanel" aria-labelledby="tab-automation" data-demo-panel="automation">
-              <div class="app-body">
-                <div class="msg-user">Turn off the living room lights at night if there is no motion for 15 minutes, then verify the YAML.</div>
-                <div class="msg-assistant">
-                  <p>I added the automation to <code>automations.yaml</code> and ran Home Assistant's configuration check. Everything passed cleanly.</p>
-                </div>
-
-                <div class="diff-card" id="demo-diff-card">
-                  <div class="diff-head">
-                    <span class="diff-filename">automations.yaml</span>
-                    <span class="diff-check">check_config: OK</span>
-                  </div>
-                  <pre class="diff-code" aria-label="Example YAML diff"><span class="diff-line ctx">  - alias: "Living room lights off"</span><span class="diff-line add">+   trigger:</span><span class="diff-line add">+     - platform: state</span><span class="diff-line add">+       entity_id: binary_sensor.living_room_motion</span><span class="diff-line add">+       to: "off"</span><span class="diff-line add">+       for: "00:15:00"</span><span class="diff-line add">+   action:</span><span class="diff-line add">+     - service: light.turn_off</span><span class="diff-line add">+       target:</span><span class="diff-line add">+         area_id: living_room</span></pre>
-                  <div class="diff-foot">
-                    <span>Pre-turn backup saved</span>
-                    <button type="button" class="diff-restore-btn" id="demo-restore-btn" aria-pressed="false" data-label-restore="Restore before this task" data-label-reapply="Show edited diff again">Restore before this task</button>
-                  </div>
-                  <div class="diff-restore-status" id="demo-restore-status" role="status" hidden data-msg-restored="Interactive preview: restored automations.yaml from the pre-turn backup (saving a restore-*.zip safety snapshot first) and re-ran check_config."></div>
-                </div>
-              </div>
-            </div>
-
-            <div id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" data-demo-panel="logs" hidden>
-              <div class="app-body">
-                <div class="msg-user">My hallway motion automation stopped running last night. Can you check why?</div>
-                <div class="msg-assistant">
-                  <p>I checked the recent Home Assistant log and compared it with <code>automations.yaml</code>:</p>
-                  <ul class="msg-list">
-                    <li><strong>Cause:</strong> The trigger still points to <code>binary_sensor.hallway_pir</code>, which is now named <code>binary_sensor.hallway_motion</code>.</li>
-                    <li><strong>Fix ready:</strong> Update that single line and run <code>check_config</code>. Your previous file is backed up before I touch anything.</li>
-                  </ul>
-                </div>
-                <div class="diff-card">
-                  <div class="diff-head">
-                    <span class="diff-filename">automations.yaml</span>
-                    <span class="diff-check">1 line changed</span>
-                  </div>
-                  <pre class="diff-code" aria-label="Example fix diff"><span class="diff-line del">-     entity_id: binary_sensor.hallway_pir</span><span class="diff-line add">+     entity_id: binary_sensor.hallway_motion</span></pre>
-                </div>
-              </div>
-            </div>
-
-            <div id="panel-dashboard" role="tabpanel" aria-labelledby="tab-dashboard" data-demo-panel="dashboard" hidden>
-              <div class="app-body">
-                <div class="msg-user">
-                  <div class="msg-attach">tablet-dashboard.png</div>
-                  <div>This tablet screen feels crowded. Suggest a cleaner layout using my exposed lights and climate devices.</div>
-                </div>
-                <div class="msg-assistant">
-                  <p>I checked the devices exposed under Home Assistant's AI settings and reviewed your screenshot. Here is a calmer 3-column Sections layout:</p>
-                  <ul class="msg-list">
-                    <li><strong>Top row:</strong> Living room temperature and quick status chips only.</li>
-                    <li><strong>Main section:</strong> Grouped light toggles for living room, kitchen, and hallway.</li>
-                    <li><strong>Footer:</strong> One-tap "Good night" scene button instead of individual switches.</li>
-                  </ul>
-                  <p>Ask me if you want the YAML snippet to paste into a new dashboard view.</p>
-                </div>
-              </div>
-            </div>
-          </div>
-          <p class="preview-caption">Interactive example illustrating how replies, diffs, and one-click restore behave inside the app.</p>
-        </div>
+        <figure class="shot-figure hero-shot">
+          <button type="button" class="shot-btn" id="zoom-desktop" data-lightbox-src="images/en-desktop.png" data-lightbox-alt="Antigravity for HA desktop web chat UI showing sidebar chats, usage quotas, YAML diff, and Restore before this task button" data-lightbox-caption="Desktop chat view with diff and one-click restore">
+            <img src="images/en-desktop.png" alt="Antigravity for HA desktop web chat UI showing sidebar chats, usage quotas, YAML diff, and Restore before this task button" width="2320" height="1720">
+          </button>
+          <figcaption class="shot-caption">Chat, line-by-line diffs, one-click restore, and usage quotas in one view.</figcaption>
+        </figure>
       </div>
     </section>
 
-    <section id="overview" class="section">
+    <section id="screens" class="section">
       <div class="container">
-        <div class="section-header">
-          <span class="section-label">Everyday uses</span>
-          <h2 class="section-title">What you can ask on day one</h2>
-          <p class="section-lead">You do not need to memorize YAML indentation or open a terminal. Start with plain questions about the smart home you already run.</p>
-        </div>
+        <h2 class="section-title">Inside the app</h2>
 
-        <div class="uses-grid">
-          <article class="use-card">
-            <h3>Write or tweak automations</h3>
-            <p>Describe the rule you want in plain sentences. The assistant updates the YAML, runs a configuration check, and shows you exactly which lines changed.</p>
-            <p class="prompt-quote">“Turn on the porch light at sunset, then turn it off at 23:30 on weekdays.”</p>
-          </article>
-
-          <article class="use-card">
-            <h3>Turn error logs into clear answers</h3>
-            <p>Instead of searching through long tracebacks after an update, ask what broke and get a short explanation pointing to the exact file or entity name.</p>
-            <p class="prompt-quote">“Check the latest errors in my Home Assistant log and explain the top 3 in plain language.”</p>
-          </article>
-
-          <article class="use-card">
-            <h3>Attach a screenshot from your phone</h3>
-            <p>Open the chat from the Home Assistant mobile app using the slide-out drawer, attach up to 6 screenshots or YAML files, and ask for layout ideas or fixes.</p>
-            <p class="prompt-quote">“Here is my kitchen dashboard screenshot. How can I make the buttons easier to tap on a phone?”</p>
-          </article>
-
-          <article class="use-card">
-            <h3>Check and control exposed devices</h3>
-            <p>The app connects directly to Home Assistant's built-in MCP server. You decide which devices the assistant can see or control under <strong>Settings → System → AI</strong>.</p>
-            <p class="prompt-quote">“List all exposed lights that are currently on, and turn off everything outside the bedroom.”</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section id="safety" class="section">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-label">Safety first</span>
-          <h2 class="section-title">Built so a mistake won't break your smart home</h2>
-          <p class="section-lead">Letting an assistant edit configuration files can feel risky. Every turn includes practical safeguards designed so you can review changes and undo quickly.</p>
-        </div>
-
-        <div class="safety-grid">
-          <article class="safety-item">
-            <span class="safety-num" aria-hidden="true">01</span>
-            <div>
-              <h3>Automatic backup before every edit</h3>
-              <p>Before changing anything in <code>/config</code>, the app saves a snapshot backup automatically and keeps the latest 20 turn backups ready.</p>
+        <div class="screens-grid">
+          <article class="screen-card">
+            <div class="screen-stage phone-stage">
+              <button type="button" class="shot-btn" id="zoom-mobile" data-lightbox-src="images/en-mobile.png" data-lightbox-alt="Antigravity for HA mobile view showing hallway motion log troubleshooting and a one-line YAML diff" data-lightbox-caption="Mobile view for log checks and quick fixes">
+                <img src="images/en-mobile.png" alt="Antigravity for HA mobile view showing hallway motion log troubleshooting and a one-line YAML diff" width="780" height="1560" loading="lazy">
+              </button>
+            </div>
+            <div class="screen-copy">
+              <h3>Built for mobile too</h3>
+              <p>Inspect logs and review YAML changes cleanly from the Home Assistant mobile app.</p>
             </div>
           </article>
 
-          <article class="safety-item">
-            <span class="safety-num" aria-hidden="true">02</span>
-            <div>
-              <h3>Line-by-line diff &amp; one-click restore</h3>
-              <p>Expand the <strong>Changes</strong> panel under a reply to see added and removed lines. Not happy with it? Click <strong>Restore before this task</strong>—a safety copy of the current state is saved first before reverting.</p>
+          <article class="screen-card">
+            <div class="screen-stage">
+              <button type="button" class="shot-btn" id="zoom-settings" data-lightbox-src="images/en-settings.png" data-lightbox-alt="Antigravity for HA settings dialog showing language, Enter key behavior, notifications, Google account, and CLI updates" data-lightbox-caption="Settings dialog with Google sign-in and CLI updates">
+                <img src="images/en-settings.png" alt="Antigravity for HA settings dialog showing language, Enter key behavior, notifications, Google account, and CLI updates" width="1920" height="1840" loading="lazy">
+              </button>
             </div>
-          </article>
-
-          <article class="safety-item">
-            <span class="safety-num" aria-hidden="true">03</span>
-            <div>
-              <h3>Automatic YAML check</h3>
-              <p>Whenever a task modifies YAML files, the app runs Home Assistant's own <code>check_config</code> check automatically so broken syntax gets flagged right away.</p>
-            </div>
-          </article>
-
-          <article class="safety-item">
-            <span class="safety-num" aria-hidden="true">04</span>
-            <div>
-              <h3>Protected core files &amp; hidden credentials</h3>
-              <p><code>secrets.yaml</code>, <code>.storage/</code>, and the Home Assistant database are blocked from edits or deletion in every mode. Access tokens stay outside the AI process, and backups exclude <code>secrets.yaml</code>.</p>
+            <div class="screen-copy">
+              <h3>Simple settings, no API key</h3>
+              <p>Manage Google sign-in, language, notifications, and CLI updates from one dialog.</p>
             </div>
           </article>
         </div>
 
-        <div class="modes-strip">
-          <h3>Choose how much freedom to give it</h3>
-          <ul class="modes-list">
-            <li>
-              <strong>Full access (default)</strong>
-              Edits <code>/config</code> files and uses exposed Home Assistant tools without pausing, protected by automatic backups and file guards.
-            </li>
-            <li>
-              <strong>Semi-auto</strong>
-              Allows file edits inside the current chat folder automatically, while asking before commands or Home Assistant device actions.
-            </li>
-            <li>
-              <strong>Manual</strong>
-              Asks for your approval before every tool call, ideal when you are just getting started or checking sensitive changes.
-            </li>
-          </ul>
-        </div>
+        <ul class="safety-strip">
+          <li>
+            <strong>Auto-backup and restore</strong>
+            Snapshots <code>/config</code> before edits, checks YAML, and reverts in one click.
+          </li>
+          <li>
+            <strong>Protected core files</strong>
+            Blocks changes to <code>secrets.yaml</code>, <code>.storage/</code>, and the HA database.
+          </li>
+          <li>
+            <strong>Approval modes</strong>
+            Switch anytime between Full access / Semi-auto / Manual.
+          </li>
+        </ul>
       </div>
     </section>
 
     <section id="install" class="section">
       <div class="container">
-        <div class="section-header">
-          <span class="section-label">Install guide</span>
-          <h2 class="section-title">Set up in 3 steps</h2>
-          <p class="section-lead">No API key registration and no editing <code>configuration.yaml</code> by hand. Everything happens right inside Home Assistant.</p>
-        </div>
+        <h2 class="section-title">Install in 3 steps</h2>
 
         <ol class="install-steps">
           <li class="install-step">
             <span class="step-index" aria-hidden="true">1</span>
             <div class="step-content">
-              <h3>Add this repository</h3>
-              <p>Click the button below to open the repository dialog in your own Home Assistant instance, or copy the URL and paste it manually.</p>
-              <div class="install-cta-row">
+              <h3>Add repository</h3>
+              <div>
                 <a class="btn btn-primary" id="install-myha-btn" href="https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmokiengineer%2Fhome-assistant-antigravity">Add to Home Assistant</a>
               </div>
-
               <div class="copy-box">
                 <code id="repo-url-text">https://github.com/mokiengineer/home-assistant-antigravity</code>
                 <button type="button" class="copy-btn" id="copy-repo-btn" data-label-copy="Copy" data-label-copied="Copied">Copy</button>
               </div>
               <span class="copy-status" id="copy-repo-status" role="status" hidden></span>
-
               <div class="inline-tabs" role="tablist" aria-label="Home Assistant menu version">
                 <button type="button" class="inline-tab" role="tab" id="install-tab-2026" aria-controls="install-panel-2026" aria-selected="true" tabindex="0" data-install-tab="2026">Home Assistant 2026+</button>
-                <button type="button" class="inline-tab" role="tab" id="install-tab-legacy" aria-controls="install-panel-legacy" aria-selected="false" tabindex="-1" data-install-tab="legacy">Older Home Assistant</button>
+                <button type="button" class="inline-tab" role="tab" id="install-tab-legacy" aria-controls="install-panel-legacy" aria-selected="false" tabindex="-1" data-install-tab="legacy">Older UI</button>
               </div>
-
               <p class="install-panel-text" id="install-panel-2026" role="tabpanel" aria-labelledby="install-tab-2026" data-install-panel="2026">
-                Open <strong>Settings → Apps → Install app → ⋮ (top right) → Repositories</strong>, paste the URL above, and select <strong>Add</strong>.
+                Open <strong>Settings → Apps → Install app → ⋮ → Repositories</strong> and add the URL above.
               </p>
               <p class="install-panel-text" id="install-panel-legacy" role="tabpanel" aria-labelledby="install-tab-legacy" data-install-panel="legacy" hidden>
-                Open <strong>Settings → Add-ons → Add-on Store → ⋮ (top right) → Repositories</strong>, paste the URL above, and select <strong>Add</strong>.
+                Open <strong>Settings → Add-ons → Add-on Store → ⋮ → Repositories</strong> and add the URL above.
               </p>
-              <p class="install-note">Enter the URL without <code>.git</code> or a trailing slash (<code>/</code>) so the built-in AppArmor security profile matches automatically.</p>
+              <p class="install-note">Omit <code>.git</code> and any trailing slash so the AppArmor profile matches automatically.</p>
             </div>
           </li>
 
           <li class="install-step">
             <span class="step-index" aria-hidden="true">2</span>
             <div class="step-content">
-              <h3>Install &amp; start the app</h3>
-              <p>Find <strong>Antigravity for HA</strong> in the app list and click <strong>Install</strong>. First-time installation usually takes 1–3 minutes because Home Assistant builds the container locally on your host and downloads Google's official CLI directly (with SHA-512 verification). Once finished, click <strong>Start</strong>.</p>
+              <h3>Install and start</h3>
+              <p>Install <strong>Antigravity for HA</strong> (first-time local build takes 1 to 3 minutes), then click <strong>Start</strong>.</p>
             </div>
           </li>
 
           <li class="install-step">
             <span class="step-index" aria-hidden="true">3</span>
             <div class="step-content">
-              <h3>Sign in &amp; start chatting</h3>
-              <p>Click <strong>Web UI</strong> (or open <strong>Antigravity for HA</strong> from the sidebar), open <strong>⚙ Settings → Google account</strong>, and complete <strong>Sign in with Google</strong>. Start a <strong>New chat</strong> and ask your first question.</p>
+              <h3>Sign in with Google</h3>
+              <p>Open <strong>Web UI</strong> from the sidebar, go to <strong>⚙ Settings → Google login</strong>, and start a new chat.</p>
             </div>
           </li>
         </ol>
 
-        <div class="requirements-box">
-          <h3>Before you install</h3>
-          <ul class="requirements-list">
-            <li><strong>Home Assistant OS or Supervised</strong> with Ingress enabled (required for Home Assistant Apps / Add-ons).</li>
-            <li><strong>Personal Google account</strong> with Antigravity access. <em>(First-time accounts may need a one-time security check; see the FAQ below.)</em></li>
-            <li><strong>Architecture:</strong> <code>amd64</code> (officially supported) or <code>aarch64</code> / ARM64 such as Raspberry Pi, HA Green, or HA Yellow (experimental, CI-verified).</li>
-          </ul>
-        </div>
-      </div>
-    </section>
-
-    <section class="section">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-label">For when you're ready</span>
-          <h2 class="section-title">Ready when you want to go deeper</h2>
-          <p class="section-lead">You can ignore all of these on day one—and turn them on later once you are comfortable.</p>
-        </div>
-
-        <ul class="more-list">
-          <li class="more-item">
-            <h3>Models &amp; quota view</h3>
-            <p>Switch model, reasoning effort, or <strong>Orchestrator</strong> (separate Planner and Executor choices) per chat, and watch remaining usage bars right in the sidebar.</p>
-          </li>
-          <li class="more-item">
-            <h3>Notifications &amp; typing</h3>
-            <p>Choose whether Home Assistant notifies you on failures only (default), all tasks, or never. Toggle the Enter key between sending messages and inserting newlines.</p>
-          </li>
-          <li class="more-item">
-            <h3>Optional external MCP</h3>
-            <p>Already using community servers like <code>ha-mcp</code>? Add them under <code>mcp.servers</code> in the app's <strong>Configuration</strong> tab—no manual JSON files needed, and tokens stay hidden.</p>
-          </li>
-          <li class="more-item">
-            <h3>In-app CLI updates</h3>
-            <p>Get notified when Google releases a newer Antigravity CLI, apply verified updates from <strong>⚙ Settings</strong>, and roll back if anything feels off.</p>
-          </li>
-        </ul>
-
-        <p class="more-footer">Full reference: <a href="https://github.com/mokiengineer/home-assistant-antigravity/blob/main/antigravity_worker/DOCS.md">English documentation (DOCS.md)</a> · <a href="https://github.com/mokiengineer/home-assistant-antigravity/blob/main/antigravity_worker/CHANGELOG.md">Changelog</a></p>
+        <p class="requirements-line">Requirements: Home Assistant OS or Supervised, personal Google account, amd64 / ARM64 (experimental).</p>
       </div>
     </section>
 
     <section id="faq" class="section">
       <div class="container">
-        <div class="section-header">
-          <span class="section-label">FAQ</span>
-          <h2 class="section-title">Common questions</h2>
-        </div>
+        <h2 class="section-title">FAQ</h2>
 
         <div class="faq-list">
-          <article class="faq-item">
-            <h3>Do I need a Gemini API key or paid API billing?</h3>
-            <p>No. You sign in with your own personal Google account that has Antigravity access. You do not need to create or pay for a separate API key.</p>
-          </article>
+          <details class="faq-item">
+            <summary>Do I need a Gemini API key?</summary>
+            <p>No. Sign in with your personal Google account that has Antigravity access. No separate API key is needed.</p>
+          </details>
 
-          <article class="faq-item">
-            <h3>Does it work with Home Assistant Container (Docker) or Core?</h3>
-            <p>No. Because it is a Home Assistant App (Add-on) that relies on Supervisor and Ingress, it requires Home Assistant OS or Home Assistant Supervised.</p>
-          </article>
+          <details class="faq-item">
+            <summary>Does it work on Home Assistant Container (Docker)?</summary>
+            <p>No. It requires Supervisor and Ingress, so use Home Assistant OS or Home Assistant Supervised.</p>
+          </details>
 
-          <article class="faq-item">
-            <h3>Why does first-time installation take 1–3 minutes?</h3>
-            <p>This repository does not redistribute proprietary Google binaries. Instead, Home Assistant builds the image locally on your server, downloads the official Google Antigravity CLI, and checks its SHA-512 fingerprint.</p>
-          </article>
+          <details class="faq-item">
+            <summary>Why does first install take 1–3 minutes?</summary>
+            <p>No proprietary Google binaries are redistributed. Home Assistant builds the container locally and verifies the official CLI download with SHA-512.</p>
+          </details>
 
-          <article class="faq-item">
-            <h3>Does it run on Raspberry Pi or Home Assistant Green / Yellow?</h3>
-            <p>Yes, <code>aarch64</code> (ARM64) builds are included and automatically verified on native GitHub Actions ARM64 runners. ARM64 is currently marked experimental while more real-device reports are collected—if you test it on your device, share your result via the <a href="https://github.com/mokiengineer/home-assistant-antigravity/issues/new?template=arm64_report.yml">ARM64 device report form</a>.</p>
-          </article>
+          <details class="faq-item">
+            <summary>Does it work on Raspberry Pi or HA Green (ARM64)?</summary>
+            <p>Yes. ARM64 builds are verified on GitHub Actions ARM64 runners and remain marked experimental until more <a href="https://github.com/mokiengineer/home-assistant-antigravity/issues/new?template=arm64_report.yml">real-device reports</a> arrive.</p>
+          </details>
 
-          <article class="faq-item">
-            <h3>What if <code>Verification Required</code> appears after Google sign-in?</h3>
-            <p>Google sometimes asks first-time or flagged Antigravity accounts for an extra security check. The app detects this and shows a guided card with a verification link when available. You can also send one test prompt in the official Antigravity app, IDE extension, or local <code>agy</code> CLI, then sign out and back in.</p>
-          </article>
-
-          <article class="faq-item">
-            <h3>Is this affiliated with Google or Home Assistant?</h3>
-            <p>No. Antigravity for Home Assistant is an independent, unofficial community project licensed under MIT. It is not affiliated with, endorsed by, or sponsored by Google or Home Assistant (Nabu Casa).</p>
-          </article>
+          <details class="faq-item">
+            <summary>What if <code>Verification Required</code> appears?</summary>
+            <p>First-time accounts may need a one-time Google check. Follow the link shown in the app card, or send one test prompt in the official Antigravity app, IDE extension, or local <code>agy</code> CLI, then sign in again.</p>
+          </details>
         </div>
       </div>
     </section>
@@ -512,10 +321,7 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>
-        <p class="footer-disclaimer"><strong>Disclaimer:</strong> This is an independent, unofficial community project. It is not affiliated with, endorsed by, or sponsored by Google or Home Assistant (Nabu Casa). Use at your own risk and always maintain regular Home Assistant backups.</p>
-        <p class="footer-copy">Personal Google account use only per Google Antigravity terms. App code licensed under MIT.</p>
-      </div>
+      <p class="footer-disclaimer">Unofficial community project, not affiliated with Google or Home Assistant (Nabu Casa). Maintain regular backups.</p>
       <div class="footer-links" aria-label="Project links">
         <a href="https://github.com/mokiengineer/home-assistant-antigravity">GitHub</a>
         <a href="https://github.com/mokiengineer/home-assistant-antigravity/blob/main/antigravity_worker/DOCS.md">DOCS.md</a>
@@ -526,6 +332,16 @@
       </div>
     </div>
   </footer>
+
+  <dialog id="lightbox" class="lightbox" aria-labelledby="lightbox-caption">
+    <div class="lightbox-head">
+      <span id="lightbox-caption" class="lightbox-caption"></span>
+      <button type="button" id="lightbox-close" class="lightbox-close" aria-label="Close preview">×</button>
+    </div>
+    <div class="lightbox-body">
+      <img id="lightbox-img" alt="">
+    </div>
+  </dialog>
 
   <script defer src="assets/site.js"></script>
 </body>
