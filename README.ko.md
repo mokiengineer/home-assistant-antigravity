@@ -1,6 +1,6 @@
 # Antigravity for Home Assistant
 
-[English](README.md) | 한국어
+[English](README.md) / 한국어 / [웹 가이드](https://mokiengineer.github.io/home-assistant-antigravity/ko/)
 
 [![CI](https://github.com/mokiengineer/home-assistant-antigravity/actions/workflows/ci.yml/badge.svg)](https://github.com/mokiengineer/home-assistant-antigravity/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/mokiengineer/home-assistant-antigravity)](https://github.com/mokiengineer/home-assistant-antigravity/releases)
@@ -11,15 +11,13 @@
 
 > **면책 조항**: 이 프로젝트는 독립적인 비공식 커뮤니티 프로젝트이며 Google 또는 Home Assistant(Nabu Casa)와 제휴·보증·후원 관계가 없습니다. 사용에 따른 책임은 사용자 본인에게 있으며, 항상 정기적인 Home Assistant 백업을 유지하세요.
 
-<!--
-스크린샷: docs/images/ 아래에 이미지를 추가한 뒤 아래 주석을 해제하세요.
+## 실제 사용 화면
 
-## 스크린샷
+![대화 목록, 모델 사용 한도, YAML 변경 내역과 작업 이전 상태로 복구 버튼이 보이는 Antigravity for HA 데스크톱 화면](docs/images/ko-desktop.png)
 
-| 데스크톱 웹 채팅 UI | Diff 뷰어 및 원클릭 복원 | 모바일 화면 |
-| --- | --- | --- |
-| ![데스크톱 웹 채팅 UI](docs/images/chat-desktop.png) | ![Diff 뷰어 및 복원](docs/images/diff-restore.png) | ![모바일 웹 채팅 UI](docs/images/chat-mobile.png) |
--->
+| 모바일 화면 | 설정 창 |
+| --- | --- |
+| <img src="docs/images/ko-mobile.png" alt="복도 모션 자동화 오류 원인을 확인하고 한 줄 YAML 수정 Diff를 보여 주는 Antigravity for HA 모바일 화면" width="260"> | <img src="docs/images/ko-settings.png" alt="언어, Enter 키 동작, 작업 알림, Google 계정 로그인, CLI 업데이트가 보이는 Antigravity for HA 설정 화면" width="500"> |
 
 ---
 

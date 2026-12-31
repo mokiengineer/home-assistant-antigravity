@@ -1,6 +1,6 @@
 # Antigravity for Home Assistant
 
-English | [한국어](README.ko.md)
+English / [한국어](README.ko.md) / [Web Guide](https://mokiengineer.github.io/home-assistant-antigravity/)
 
 [![CI](https://github.com/mokiengineer/home-assistant-antigravity/actions/workflows/ci.yml/badge.svg)](https://github.com/mokiengineer/home-assistant-antigravity/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/mokiengineer/home-assistant-antigravity)](https://github.com/mokiengineer/home-assistant-antigravity/releases)
@@ -11,15 +11,13 @@ An **unofficial Home Assistant App (Add-on)** repository that runs the official 
 
 > **Disclaimer**: This is an independent, unofficial community project. It is **not** affiliated with, endorsed by, or sponsored by Google or Home Assistant (Nabu Casa). Use at your own risk and always maintain regular Home Assistant backups.
 
-<!--
-Screenshots: drop images under docs/images/ and uncomment the block below.
-
 ## Screenshots
 
-| Desktop Chat UI | Diff Viewer & One-Click Restore | Mobile View |
-| --- | --- | --- |
-| ![Desktop Chat UI](docs/images/chat-desktop.png) | ![Diff Viewer and Restore](docs/images/diff-restore.png) | ![Mobile Chat UI](docs/images/chat-mobile.png) |
--->
+![Antigravity for HA desktop web chat UI showing sidebar chats, usage quotas, YAML diff, and Restore before this task button](docs/images/en-desktop.png)
+
+| Mobile view | Settings dialog |
+| --- | --- |
+| <img src="docs/images/en-mobile.png" alt="Antigravity for HA mobile view showing hallway motion log troubleshooting and a one-line YAML diff" width="260"> | <img src="docs/images/en-settings.png" alt="Antigravity for HA settings dialog showing language, Enter key behavior, notifications, Google account, and CLI updates" width="500"> |
 
 ---
 
