@@ -1,0 +1,29 @@
+name: "Feature request / 기능 제안"
+description: "Suggest an idea or improvement / 새로운 기능이나 개선 아이디어 제안"
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Problem or use case / 해결하고 싶은 문제 또는 활용 사례"
+      description: "Describe the problem you are facing or what workflow you want to improve. / 겪고 있는 불편함이나 개선하고 싶은 사용 흐름을 설명해 주세요."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: "Proposed solution / 제안하는 해결 방법"
+      description: "Describe the feature or behavior you would like to see. / 원하는 기능이나 동작 방식을 자유롭게 적어 주세요."
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: "Additional context (optional) / 추가 참고 사항 (선택)"
+      description: "Add any screenshots, examples, or references that might help. / 참고할 스크린샷, 예시, 링크 등이 있다면 남겨 주세요."
+    validations:
+      required: false

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "English Documentation (DOCS.md)"
+    url: "https://github.com/mokiengineer/home-assistant-antigravity/blob/main/antigravity_worker/DOCS.md"
+    about: "Setup guide, approval modes, MCP configuration, and Verification Required troubleshooting."
+  - name: "한국어 문서 (DOCS.ko.md)"
+    url: "https://github.com/mokiengineer/home-assistant-antigravity/blob/main/antigravity_worker/DOCS.ko.md"
+    about: "설치 가이드, 권한 모드, MCP 설정, Verification Required 문제 해결 안내."
