@@ -13,7 +13,7 @@ A **Home Assistant AI Agent App (Add-on)** repository that runs [Google Antigrav
 
 ## Screenshots
 
-![Antigravity for HA desktop Web UI showing sidebar conversations, usage quotas, YAML diff, and Restore before this task button](docs/images/en-desktop.png)
+![15-second demo of Antigravity for HA showing starter prompt click, YAML automation edit, colorized diff review, and one-click restore](docs/images/en-demo.gif)
 
 | Mobile view | Settings dialog |
 | --- | --- |

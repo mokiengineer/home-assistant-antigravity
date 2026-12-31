@@ -13,7 +13,7 @@
 
 ## 실제 사용 화면
 
-![대화 목록, 모델 사용 한도, YAML 변경 내역과 작업 이전 상태로 복구 버튼이 보이는 Antigravity for HA 데스크톱 화면](docs/images/ko-desktop.png)
+![예시 프롬프트 클릭부터 YAML 자동화 수정, 컬러 Diff 확인, 작업 이전 상태로 복구까지 보여 주는 Antigravity for HA 15초 데모](docs/images/ko-demo.gif)
 
 | 모바일 화면 | 설정 창 |
 | --- | --- |
