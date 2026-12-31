@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Antigravity for Home Assistant — 자동 백업·Diff 복원을 지원하는 웹 채팅 앱(애드온)</title>
+  <meta name="description" content="홈어시스턴트(Home Assistant) 안에서 Google Antigravity CLI(agy)를 전용 웹 채팅 UI로 사용할 수 있는 비공식 앱(애드온)입니다. 별도 API 키 없이 개인 Google 계정으로 로그인하고, 자동 백업·Diff 확인·원클릭 복원으로 안전하게 자동화를 관리하세요.">
+  <meta name="robots" content="index, follow">
+  <!-- <meta name="google-site-verification" content="YOUR_GOOGLE_VERIFICATION_CODE"> -->
+  <!-- <meta name="naver-site-verification" content="YOUR_NAVER_VERIFICATION_CODE"> -->
+
+  <link rel="canonical" href="https://mokiengineer.github.io/home-assistant-antigravity/ko/">
+  <link rel="alternate" hreflang="en" href="https://mokiengineer.github.io/home-assistant-antigravity/">
+  <link rel="alternate" hreflang="ko" href="https://mokiengineer.github.io/home-assistant-antigravity/ko/">
+  <link rel="alternate" hreflang="x-default" href="https://mokiengineer.github.io/home-assistant-antigravity/">
+  <link rel="icon" type="image/png" href="../assets/icon.png">
+
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Antigravity for Home Assistant — 웹 채팅 앱(애드온)">
+  <meta property="og:description" content="홈어시스턴트 설정, 터미널 대신 채팅으로 편하게. 개인 Google 계정 로그인, 작업 전 자동 백업, 컬러 Diff 및 원클릭 복원을 지원합니다.">
+  <meta property="og:url" content="https://mokiengineer.github.io/home-assistant-antigravity/ko/">
+  <meta property="og:image" content="https://mokiengineer.github.io/home-assistant-antigravity/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:locale" content="ko_KR">
+  <meta property="og:locale:alternate" content="en_US">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Antigravity for Home Assistant — 웹 채팅 앱(애드온)">
+  <meta name="twitter:description" content="홈어시스턴트 사이드바에서 바로 쓰는 Google Antigravity CLI 웹 채팅 UI. 자동 /config 백업과 원클릭 복원을 제공합니다.">
+  <meta name="twitter:image" content="https://mokiengineer.github.io/home-assistant-antigravity/assets/og-card.png">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/site.css">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Antigravity for Home Assistant",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Home Assistant OS, Home Assistant Supervised (amd64, aarch64)",
+        "softwareVersion": "0.2.24",
+        "license": "https://opensource.org/licenses/MIT",
+        "inLanguage": "ko",
+        "url": "https://mokiengineer.github.io/home-assistant-antigravity/ko/",
+        "downloadUrl": "https://github.com/mokiengineer/home-assistant-antigravity",
+        "codeRepository": "https://github.com/mokiengineer/home-assistant-antigravity",
+        "description": "홈어시스턴트(Home Assistant) 안에서 Google Antigravity CLI를 한국어·영어 Ingress 웹 채팅 UI로 실행하는 비공식 앱(애드온). 별도 API 키 없이 개인 Google 계정으로 사용하며 자동 /config 백업, Diff 뷰어, 원클릭 복원을 지원합니다.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "KRW"
+        }
+      },
+      {
+        "@type": "HowTo",
+        "name": "Antigravity for Home Assistant 설치 방법",
+        "description": "Home Assistant OS 또는 Supervised에서 3단계로 설치하고 첫 대화를 시작하는 방법.",
+        "step": [
+          {
+            "@type": "HowToStep",
+            "name": "저장소 추가",
+            "text": "Home Assistant에 추가 버튼을 누르거나 설정 > 앱 > 앱 설치 > 저장소에서 https://github.com/mokiengineer/home-assistant-antigravity 주소를 추가합니다."
+          },
+          {
+            "@type": "HowToStep",
+            "name": "앱 설치 및 시작",
+            "text": "Antigravity for HA를 설치합니다. 첫 설치 시 서버에서 이미지를 로컬 빌드하므로 약 1~3분 걸리며, 완료되면 시작을 누릅니다."
+          },
+          {
+            "@type": "HowToStep",
+            "name": "Google 로그인 후 대화 시작",
+            "text": "사이드바에서 웹 UI를 열고 설정 > Google 계정에서 로그인한 뒤 새 대화를 시작합니다."
+          }
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "별도의 API 키나 종량제 결제가 필요한가요?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "아니요. Antigravity 접근 권한이 있는 본인 개인 Google 계정으로 로그인하면 되므로 별도의 API 키를 발급하거나 연결할 필요가 없습니다."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Docker(Container) 설치에서도 쓸 수 있나요?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "아니요. Supervisor와 Ingress 기능을 쓰는 Home Assistant 앱(애드온)이라 Home Assistant OS 또는 Supervised 환경이 필요합니다."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "첫 설치에 왜 1~3분 걸리나요?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Google의 독점 바이너리가 포함된 이미지를 미리 배포하지 않고, 설치할 때 본인 서버에서 직접 빌드하며 공식 Google Antigravity CLI를 내려받아 SHA-512 무결성 검사를 진행하기 때문입니다."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "라즈베리 파이·HA Green·Yellow에서도 동작하나요?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "네, aarch64(ARM64) 빌드가 포함되어 있으며 GitHub Actions 네이티브 ARM64 러너에서 자동 검증됩니다. 다만 실제 기기 사용 제보를 더 모으기 전까지는 실험적(experimental) 지원으로 표기되어 있습니다."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Google 로그인 후 Verification Required 오류가 뜨면 어떻게 하나요?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "처음 사용하는 계정이거나 보안 확인이 필요한 계정은 Google에서 2차 확인을 요청할 수 있습니다. 앱이 이를 감지해 안내 카드와 인증 링크(제공되는 경우)를 보여 주며, PC의 공식 Antigravity 앱·IDE 확장·로컬 agy CLI에서 테스트 질문을 1회 보낸 뒤 로그아웃 후 다시 로그인해도 해결됩니다."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Google이나 Home Assistant 공식 앱인가요?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "아니요. MIT 라이선스로 공개된 독립적인 비공식 커뮤니티 프로젝트이며 Google 또는 Home Assistant(Nabu Casa)와 제휴·보증·후원 관계가 없습니다."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">본문으로 건너뛰기</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" id="brand-link">
+        <img src="../assets/icon.png" alt="Antigravity for HA 아이콘" width="28" height="28">
+        <span>Antigravity for HA</span>
+      </a>
+
+      <nav id="site-nav" class="site-nav" aria-label="주요 메뉴">
+        <a class="nav-link" href="#overview">소개</a>
+        <a class="nav-link" href="#safety">안전장치</a>
+        <a class="nav-link" href="#install">설치 방법</a>
+        <a class="nav-link" href="#faq">자주 묻는 질문</a>
+        <a class="nav-link mobile-menu-link" href="https://github.com/mokiengineer/home-assistant-antigravity" target="_blank" rel="noopener noreferrer">GitHub 저장소</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="control-btn" href="../" hreflang="en" lang="en" id="lang-switch">English</a>
+        <button type="button" class="control-btn" id="theme-toggle" aria-pressed="false" aria-label="어두운 테마로 전환" data-label-light="밝은 테마로 전환" data-label-dark="어두운 테마로 전환">
+          <svg data-icon-moon viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <svg data-icon-sun viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+        </button>
+        <a class="control-btn desktop-only-btn" href="https://github.com/mokiengineer/home-assistant-antigravity" target="_blank" rel="noopener noreferrer" id="header-github-link">GitHub</a>
+        <button type="button" class="control-btn nav-toggle" id="nav-toggle" aria-controls="site-nav" aria-expanded="false" aria-label="메뉴 열기" data-label-open="메뉴 열기" data-label-close="메뉴 닫기">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 6h16M4 12h16M4 18h16"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section id="top" class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">비공식 Home Assistant 앱 (애드온)</p>
+          <h1 class="hero-title">홈어시스턴트 설정, 터미널 대신 채팅으로 편하게.</h1>
+          <p class="hero-subtitle">Home Assistant 사이드바에서 Google Antigravity CLI를 깔끔한 웹 채팅(한국어·영어)으로 쓸 수 있습니다. 별도 API 키 없이 개인 Google 계정으로 로그인하고, 작업 전 자동 백업과 원클릭 복원으로 안심하고 맡겨 보세요.</p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary" id="hero-install-cta" href="https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmokiengineer%2Fhome-assistant-antigravity">Home Assistant에 추가</a>
+            <a class="btn btn-secondary" id="hero-guide-cta" href="#install">3단계 설치 방법</a>
+            <a class="text-link" id="hero-github-link" href="https://github.com/mokiengineer/home-assistant-antigravity">GitHub 보기</a>
+          </div>
+
+          <p class="hero-meta">Home Assistant OS · Supervised (Ingress) · API 키 불필요 · amd64 / ARM64(실험적) · MIT 오픈소스</p>
+        </div>
+
+        <div class="preview-wrap">
+          <div class="preview-tabs" role="tablist" aria-label="채팅 활용 예시">
+            <button type="button" class="tab-btn" role="tab" id="tab-automation" aria-controls="panel-automation" aria-selected="true" tabindex="0" data-demo-tab="automation">자동화 만들기</button>
+            <button type="button" class="tab-btn" role="tab" id="tab-logs" aria-controls="panel-logs" aria-selected="false" tabindex="-1" data-demo-tab="logs">오류 원인 찾기</button>
+            <button type="button" class="tab-btn" role="tab" id="tab-dashboard" aria-controls="panel-dashboard" aria-selected="false" tabindex="-1" data-demo-tab="dashboard">대시보드 다듬기</button>
+          </div>
+
+          <div class="app-window">
+            <div class="app-topbar">
+              <div class="app-topbar-title">
+                <strong>Antigravity for HA</strong>
+                <span>사이드바 웹 채팅 · 한국어 / English</span>
+              </div>
+              <span class="app-mode-label">전체 접근</span>
+            </div>
+
+            <div id="panel-automation" role="tabpanel" aria-labelledby="tab-automation" data-demo-panel="automation">
+              <div class="app-body">
+                <div class="msg-user">밤에 거실에 15분 동안 움직임이 없으면 조명을 끄는 자동화를 추가하고 설정 검사도 해 줘.</div>
+                <div class="msg-assistant">
+                  <p><code>automations.yaml</code>에 자동화를 추가하고 Home Assistant 설정 검사를 마쳤습니다. 문법 오류는 없습니다.</p>
+                </div>
+
+                <div class="diff-card" id="demo-diff-card">
+                  <div class="diff-head">
+                    <span class="diff-filename">automations.yaml</span>
+                    <span class="diff-check">check_config: OK</span>
+                  </div>
+                  <pre class="diff-code" aria-label="YAML 변경 내역 예시"><span class="diff-line ctx">  - alias: "Living room lights off"</span><span class="diff-line add">+   trigger:</span><span class="diff-line add">+     - platform: state</span><span class="diff-line add">+       entity_id: binary_sensor.living_room_motion</span><span class="diff-line add">+       to: "off"</span><span class="diff-line add">+       for: "00:15:00"</span><span class="diff-line add">+   action:</span><span class="diff-line add">+     - service: light.turn_off</span><span class="diff-line add">+       target:</span><span class="diff-line add">+         area_id: living_room</span></pre>
+                  <div class="diff-foot">
+                    <span>작업 전 백업 저장됨</span>
+                    <button type="button" class="diff-restore-btn" id="demo-restore-btn" aria-pressed="false" data-label-restore="작업 이전 상태로 복구" data-label-reapply="수정된 Diff 다시 보기">작업 이전 상태로 복구</button>
+                  </div>
+                  <div class="diff-restore-status" id="demo-restore-status" role="status" hidden data-msg-restored="미리보기 동작: 작업 전 백업으로 automations.yaml을 되돌렸습니다. 실제 앱에서는 먼저 안전 백업(restore-*.zip)을 저장한 뒤 check_config를 다시 실행합니다."></div>
+                </div>
+              </div>
+            </div>
+
+            <div id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" data-demo-panel="logs" hidden>
+              <div class="app-body">
+                <div class="msg-user">어젯밤부터 복도 모션 자동화가 안 돌아가는데 로그 좀 확인해 줄래?</div>
+                <div class="msg-assistant">
+                  <p>최근 Home Assistant 로그와 <code>automations.yaml</code>을 함께 확인해 보니 원인은 간단합니다.</p>
+                  <ul class="msg-list">
+                    <li><strong>원인:</strong> 트리거가 예전 이름인 <code>binary_sensor.hallway_pir</code>을 바라보고 있고, 현재 이름은 <code>binary_sensor.hallway_motion</code>입니다.</li>
+                    <li><strong>해결:</strong> 해당 한 줄을 바꾸고 <code>check_config</code>를 돌리면 됩니다. 수정 전 백업은 자동으로 남깁니다.</li>
+                  </ul>
+                </div>
+                <div class="diff-card">
+                  <div class="diff-head">
+                    <span class="diff-filename">automations.yaml</span>
+                    <span class="diff-check">1줄 수정</span>
+                  </div>
+                  <pre class="diff-code" aria-label="수정 Diff 예시"><span class="diff-line del">-     entity_id: binary_sensor.hallway_pir</span><span class="diff-line add">+     entity_id: binary_sensor.hallway_motion</span></pre>
+                </div>
+              </div>
+            </div>
+
+            <div id="panel-dashboard" role="tabpanel" aria-labelledby="tab-dashboard" data-demo-panel="dashboard" hidden>
+              <div class="app-body">
+                <div class="msg-user">
+                  <div class="msg-attach">tablet-dashboard.png</div>
+                  <div>태블릿 화면이 너무 복잡해 보여. 노출해 둔 조명과 냉난방 위주로 깔끔하게 정리하는 방법 알려 줘.</div>
+                </div>
+                <div class="msg-assistant">
+                  <p>Home Assistant AI 설정에 노출된 기기와 첨부한 스크린샷을 보고 3열 Sections 구성을 정리해 봤습니다.</p>
+                  <ul class="msg-list">
+                    <li><strong>상단:</strong> 거실 온도와 핵심 상태 칩만 가볍게 배치</li>
+                    <li><strong>중앙:</strong> 거실·주방·복도 조명 토글을 공간별로 묶어 정렬</li>
+                    <li><strong>하단:</strong> 개별 스위치 대신 자주 쓰는 ‘취침’ 버튼 하나만 노출</li>
+                  </ul>
+                  <p>원하시면 새 대시보드 보기에 붙여 넣을 YAML도 바로 만들어 드릴게요.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="preview-caption">실제 앱에서 응답·Diff 확인·원클릭 복구가 어떻게 보이는지 체험할 수 있는 인터랙티브 예시입니다.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="overview" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-label">활용 예시</span>
+          <h2 class="section-title">처음 써 볼 때 이런 걸 물어보세요</h2>
+          <p class="section-lead">YAML 들여쓰기를 외우거나 검은 터미널 창을 열지 않아도 됩니다. 평소 궁금했던 것부터 가볍게 물어보세요.</p>
+        </div>
+
+        <div class="uses-grid">
+          <article class="use-card">
+            <h3>자동화 작성과 수정</h3>
+            <p>원하는 조건과 동작을 말로 설명하면 YAML을 수정하고 설정 검사까지 돌려 줍니다. 바뀐 줄만 깔끔하게 확인해 보세요.</p>
+            <p class="prompt-quote">“해 질 녘에 현관등을 켜고, 평일 밤 11시 30분에 자동으로 끄는 자동화를 만들어 줘.”</p>
+          </article>
+
+          <article class="use-card">
+            <h3>복잡한 오류 로그 풀이</h3>
+            <p>업데이트 뒤 갑자기 오류가 쌓여도 긴 로그를 일일이 검색할 필요가 없습니다. 어떤 파일이나 엔터티를 고치면 되는지 쉽게 요약해 줍니다.</p>
+            <p class="prompt-quote">“최근 Home Assistant 로그에서 가장 중요한 오류 3가지만 쉬운 말로 설명해 줘.”</p>
+          </article>
+
+          <article class="use-card">
+            <h3>휴대폰에서 스크린샷 첨부</h3>
+            <p>Home Assistant 모바일 앱에서도 왼쪽 메뉴로 편하게 오갈 수 있습니다. 스크린샷이나 설정 파일을 최대 6개까지 첨부해 바로 개선안을 받아 보세요.</p>
+            <p class="prompt-quote">“주방 대시보드 캡처야. 휴대폰에서 누르기 편하게 배치하는 방법을 알려 줘.”</p>
+          </article>
+
+          <article class="use-card">
+            <h3>노출된 기기 상태 확인·제어</h3>
+            <p>Home Assistant 기본 MCP 서버와 바로 연결됩니다. <strong>설정 → 시스템 → AI</strong>에서 어떤 기기를 보여 주고 제어하게 할지 직접 정할 수 있습니다.</p>
+            <p class="prompt-quote">“지금 켜져 있는 노출된 조명 목록을 보여 주고, 침실 밖 조명은 모두 꺼 줘.”</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="safety" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-label">안전장치</span>
+          <h2 class="section-title">AI가 설정을 망가뜨릴까 봐 걱정되시나요?</h2>
+          <p class="section-lead">설정 파일을 직접 건드리는 만큼 실수해도 금방 되돌릴 수 있게 기본 안전장치를 겹겹이 넣어 두었습니다.</p>
+        </div>
+
+        <div class="safety-grid">
+          <article class="safety-item">
+            <span class="safety-num" aria-hidden="true">01</span>
+            <div>
+              <h3>수정 전 자동 백업</h3>
+              <p><code>/config</code> 파일을 고치기 전에 항상 스냅샷 백업을 자동으로 만듭니다. 최근 20회 작업 백업이 보관됩니다.</p>
+            </div>
+          </article>
+
+          <article class="safety-item">
+            <span class="safety-num" aria-hidden="true">02</span>
+            <div>
+              <h3>줄 단위 Diff와 원클릭 복구</h3>
+              <p>답변 아래 <strong>변경 내역</strong>을 펼쳐 추가·삭제된 줄을 한눈에 볼 수 있습니다. 마음에 들지 않으면 <strong>작업 이전 상태로 복구</strong>를 누르세요. 되돌리기 전 현재 상태도 별도 안전 백업으로 먼저 저장합니다.</p>
+            </div>
+          </article>
+
+          <article class="safety-item">
+            <span class="safety-num" aria-hidden="true">03</span>
+            <div>
+              <h3>YAML 자동 검사</h3>
+              <p>YAML 파일이 바뀌면 작업이 끝난 뒤 Home Assistant의 <code>check_config</code> 검사를 자동으로 실행해 문법 실수를 바로 잡아냅니다.</p>
+            </div>
+          </article>
+
+          <article class="safety-item">
+            <span class="safety-num" aria-hidden="true">04</span>
+            <div>
+              <h3>핵심 파일 보호와 토큰 격리</h3>
+              <p><code>secrets.yaml</code>, <code>.storage/</code>, Home Assistant 데이터베이스는 어떤 모드에서도 수정·삭제되지 않도록 막아 둡니다. 인증 토큰도 에이전트 프로세스에 노출되지 않고, 백업에서 <code>secrets.yaml</code>은 제외됩니다.</p>
+            </div>
+          </article>
+        </div>
+
+        <div class="modes-strip">
+          <h3>원하는 만큼만 맡기는 승인 모드</h3>
+          <ul class="modes-list">
+            <li>
+              <strong>전체 접근 (기본값)</strong>
+              자동 백업과 파일 보호가 켜진 상태에서 <code>/config</code> 편집과 노출된 HA 도구를 멈추지 않고 처리합니다.
+            </li>
+            <li>
+              <strong>부분 자동</strong>
+              현재 대화 폴더의 파일 편집만 자동으로 진행하고, 명령 실행이나 HA 기기 제어 전에는 확인을 받습니다.
+            </li>
+            <li>
+              <strong>수동</strong>
+              모든 도구 실행 전에 직접 승인을 받습니다. 처음 써 보거나 민감한 설정을 다룰 때 좋습니다.
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-label">설치 가이드</span>
+          <h2 class="section-title">설치부터 첫 대화까지 3단계</h2>
+          <p class="section-lead">API 키를 발급하거나 <code>configuration.yaml</code>을 직접 고칠 필요 없이 Home Assistant 안에서 바로 끝납니다.</p>
+        </div>
+
+        <ol class="install-steps">
+          <li class="install-step">
+            <span class="step-index" aria-hidden="true">1</span>
+            <div class="step-content">
+              <h3>저장소 추가하기</h3>
+              <p>아래 버튼을 누르면 내 Home Assistant의 저장소 추가 창이 바로 열립니다. 직접 주소를 붙여 넣어도 됩니다.</p>
+              <div class="install-cta-row">
+                <a class="btn btn-primary" id="install-myha-btn" href="https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmokiengineer%2Fhome-assistant-antigravity">Home Assistant에 추가</a>
+              </div>
+
+              <div class="copy-box">
+                <code id="repo-url-text">https://github.com/mokiengineer/home-assistant-antigravity</code>
+                <button type="button" class="copy-btn" id="copy-repo-btn" data-label-copy="복사" data-label-copied="복사됨">복사</button>
+              </div>
+              <span class="copy-status" id="copy-repo-status" role="status" hidden></span>
+
+              <div class="inline-tabs" role="tablist" aria-label="Home Assistant 메뉴 버전 선택">
+                <button type="button" class="inline-tab" role="tab" id="install-tab-2026" aria-controls="install-panel-2026" aria-selected="true" tabindex="0" data-install-tab="2026">Home Assistant 2026+</button>
+                <button type="button" class="inline-tab" role="tab" id="install-tab-legacy" aria-controls="install-panel-legacy" aria-selected="false" tabindex="-1" data-install-tab="legacy">이전 버전 UI</button>
+              </div>
+
+              <p class="install-panel-text" id="install-panel-2026" role="tabpanel" aria-labelledby="install-tab-2026" data-install-panel="2026">
+                <strong>설정 → 앱 → 앱 설치 → ⋮(오른쪽 위) → 저장소</strong>에 위 주소를 붙여 넣고 <strong>추가</strong>를 누르세요.
+              </p>
+              <p class="install-panel-text" id="install-panel-legacy" role="tabpanel" aria-labelledby="install-tab-legacy" data-install-panel="legacy" hidden>
+                <strong>설정 → 애드온 → 애드온 스토어 → ⋮(오른쪽 위) → 저장소</strong>에 위 주소를 붙여 넣고 <strong>추가</strong>를 누르세요.
+              </p>
+              <p class="install-note">보안 프로필(AppArmor)이 자동으로 일치하도록 주소 끝에 <code>.git</code>이나 슬래시(<code>/</code>)를 붙이지 마세요.</p>
+            </div>
+          </li>
+
+          <li class="install-step">
+            <span class="step-index" aria-hidden="true">2</span>
+            <div class="step-content">
+              <h3>앱 설치하고 시작하기</h3>
+              <p>목록에서 <strong>Antigravity for HA</strong>를 찾아 <strong>설치</strong>를 누릅니다. 첫 설치는 서버에서 이미지를 직접 빌드하고 Google 공식 CLI를 내려받아 SHA-512 무결성 검사를 거치므로 보통 1~3분 걸립니다. 완료되면 <strong>시작</strong>을 누르세요.</p>
+            </div>
+          </li>
+
+          <li class="install-step">
+            <span class="step-index" aria-hidden="true">3</span>
+            <div class="step-content">
+              <h3>Google 로그인 후 대화 시작</h3>
+              <p>사이드바에서 <strong>Antigravity for HA</strong>(웹 UI)를 열고, <strong>⚙ 설정 → Google 계정 → Google 로그인</strong>을 마친 뒤 <strong>새 대화</strong>를 열어 첫 질문을 보내 보세요.</p>
+            </div>
+          </li>
+        </ol>
+
+        <div class="requirements-box">
+          <h3>설치 전 확인 사항</h3>
+          <ul class="requirements-list">
+            <li><strong>Home Assistant OS 또는 Supervised</strong> 환경 (앱/애드온과 Ingress가 지원되어야 합니다).</li>
+            <li>Antigravity 접근 권한이 있는 <strong>개인 Google 계정</strong> <em>(처음 쓰는 계정은 Google 2차 확인을 요청할 수 있습니다. 아래 FAQ 참고)</em></li>
+            <li><strong>지원 아키텍처:</strong> <code>amd64</code>(공식 지원), <code>aarch64</code> / ARM64(라즈베리 파이·HA Green·Yellow 등, 실험적 지원 및 CI 검증 적용).</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-label">더 알아보기</span>
+          <h2 class="section-title">익숙해지면 써 볼 만한 기능</h2>
+          <p class="section-lead">첫날에는 기본값 그대로 써도 충분하고, 필요할 때 하나씩 켜 보세요.</p>
+        </div>
+
+        <ul class="more-list">
+          <li class="more-item">
+            <h3>모델 선택과 사용 한도</h3>
+            <p>대화별로 모델과 추론 강도, <strong>Orchestrator</strong>(계획·실행 모델 분리)를 바꿀 수 있고, 사이드바에서 잔여 사용 한도 막대를 바로 볼 수 있습니다.</p>
+          </li>
+          <li class="more-item">
+            <h3>알림과 Enter 키 설정</h3>
+            <p>Home Assistant 내부 알림을 실패 시에만(기본값)·모든 작업·끄기 중에서 고르고, Enter 키를 전송과 줄바꿈 중 편한 쪽으로 바꿀 수 있습니다.</p>
+          </li>
+          <li class="more-item">
+            <h3>선택적 외부 MCP 연동</h3>
+            <p><code>ha-mcp</code> 같은 외부 MCP 서버를 쓰고 있다면 앱 <strong>구성</strong> 탭의 <code>mcp.servers</code>에 추가해 보세요. JSON 파일을 직접 만들 필요 없이 토큰을 안전하게 격리합니다.</p>
+          </li>
+          <li class="more-item">
+            <h3>앱 내 CLI 업데이트</h3>
+            <p>Google이 새 Antigravity CLI 버전을 내놓으면 알림으로 알려 주며, <strong>⚙ 설정</strong>에서 무결성 검증을 거쳐 업데이트하거나 이전 버전으로 되돌릴 수 있습니다.</p>
+          </li>
+        </ul>
+
+        <p class="more-footer">자세한 안내: <a href="https://github.com/mokiengineer/home-assistant-antigravity/blob/main/antigravity_worker/DOCS.ko.md">한국어 문서 (DOCS.ko.md)</a> · <a href="https://github.com/mokiengineer/home-assistant-antigravity/blob/main/antigravity_worker/CHANGELOG.md">변경 내역 (CHANGELOG.md)</a></p>
+      </div>
+    </section>
+
+    <section id="faq" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-label">FAQ</span>
+          <h2 class="section-title">자주 묻는 질문</h2>
+        </div>
+
+        <div class="faq-list">
+          <article class="faq-item">
+            <h3>별도의 API 키나 종량제 결제가 필요한가요?</h3>
+            <p>아니요. Antigravity 접근 권한이 있는 본인 개인 Google 계정으로 로그인하면 되므로 별도의 API 키를 발급하거나 연결할 필요가 없습니다.</p>
+          </article>
+
+          <article class="faq-item">
+            <h3>Docker(Container) 설치에서도 쓸 수 있나요?</h3>
+            <p>아니요. Supervisor와 Ingress 기능을 쓰는 Home Assistant 앱(애드온)이라 Home Assistant OS 또는 Supervised 환경이 필요합니다.</p>
+          </article>
+
+          <article class="faq-item">
+            <h3>첫 설치에 왜 1~3분 걸리나요?</h3>
+            <p>Google의 독점 바이너리가 포함된 이미지를 미리 배포하지 않고, 설치할 때 본인 서버에서 직접 빌드하며 공식 Google Antigravity CLI를 내려받아 SHA-512 무결성 검사를 진행하기 때문입니다.</p>
+          </article>
+
+          <article class="faq-item">
+            <h3>라즈베리 파이·HA Green·Yellow에서도 동작하나요?</h3>
+            <p>네, <code>aarch64</code>(ARM64) 빌드가 포함되어 있으며 GitHub Actions 네이티브 ARM64 러너에서 자동 검증됩니다. 다만 실제 기기 사용 제보를 더 모으기 전까지는 실험적(experimental) 지원으로 표기되어 있습니다. 직접 테스트해 보셨다면 <a href="https://github.com/mokiengineer/home-assistant-antigravity/issues/new?template=arm64_report.yml">ARM64 실기기 동작 제보 양식</a>으로 알려 주세요.</p>
+          </article>
+
+          <article class="faq-item">
+            <h3>Google 로그인 후 <code>Verification Required</code> 오류가 뜨면 어떻게 하나요?</h3>
+            <p>처음 사용하는 계정이거나 보안 확인이 필요한 계정은 Google에서 2차 확인을 요청할 수 있습니다. 앱이 이를 감지해 안내 카드와 인증 링크(제공되는 경우)를 보여 주며, PC의 공식 Antigravity 앱·IDE 확장·로컬 <code>agy</code> CLI에서 테스트 질문을 1회 보낸 뒤 로그아웃 후 다시 로그인해도 해결됩니다.</p>
+          </article>
+
+          <article class="faq-item">
+            <h3>Google이나 Home Assistant 공식 앱인가요?</h3>
+            <p>아니요. MIT 라이선스로 공개된 독립적인 비공식 커뮤니티 프로젝트이며 Google 또는 Home Assistant(Nabu Casa)와 제휴·보증·후원 관계가 없습니다.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <p class="footer-disclaimer"><strong>면책 조항:</strong> 이 프로젝트는 독립적인 비공식 커뮤니티 프로젝트이며 Google 또는 Home Assistant(Nabu Casa)와 제휴·보증·후원 관계가 없습니다. 사용에 따른 책임은 사용자 본인에게 있으며, 항상 정기적인 Home Assistant 백업을 유지하세요.</p>
+        <p class="footer-copy">Google Antigravity 약관에 따라 개인 Google 계정 전용으로 사용해 주세요. 앱 코드는 MIT 라이선스입니다.</p>
+      </div>
+      <div class="footer-links" aria-label="프로젝트 링크">
+        <a href="https://github.com/mokiengineer/home-assistant-antigravity">GitHub</a>
+        <a href="https://github.com/mokiengineer/home-assistant-antigravity/blob/main/antigravity_worker/DOCS.ko.md">DOCS.ko.md</a>
+        <a href="https://github.com/mokiengineer/home-assistant-antigravity/blob/main/antigravity_worker/DOCS.md">DOCS.md</a>
+        <a href="https://github.com/mokiengineer/home-assistant-antigravity/blob/main/antigravity_worker/CHANGELOG.md">변경 내역</a>
+        <a href="https://github.com/mokiengineer/home-assistant-antigravity/issues">Issues</a>
+        <a href="https://github.com/mokiengineer/home-assistant-antigravity/blob/main/LICENSE">MIT License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script defer src="../assets/site.js"></script>
+</body>
+</html>
