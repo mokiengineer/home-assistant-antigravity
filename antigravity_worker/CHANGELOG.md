@@ -3,6 +3,7 @@
 - Added safe download links for generated non-image files by capturing verified files into `/data/app/files/<chat>/`, serving them through authenticated `GET /api/chats/{chat}/files/{name}` endpoints with inline/per-turn download chips in the chat UI, and cleaning them up on chat deletion.
 - Added bilingual (Korean / English) onboarding starter prompt cards and a Google Sign-in settings shortcut to the empty chat screen, filling the composer without auto-sending and starting a new chat automatically on first run.
 - Replaced the app `icon.png` and `logo.png` with an original, trademark-safe emblem.
+- Updated the bundled Google Antigravity CLI (`agy`) from `1.6.4` to `1.6.7` for both `amd64` and `aarch64` with SHA-512 verification.
 
 # 0.2.24
 
