@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://mokiengineer.github.io/home-assistant-antigravity/sitemap.xml
