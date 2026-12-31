@@ -77,6 +77,7 @@ let shownChats = 12;
 let chatList = [];
 let lastListStatus;
 let sending = false;
+let startingStarter = false;
 let cliPoll;
 let appVersion = "";
 let lastState;
@@ -485,10 +486,91 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function getStarterPrompts() {
+  return [
+    { title: t("chat.starter1Title"), prompt: t("chat.starter1Prompt") },
+    { title: t("chat.starter2Title"), prompt: t("chat.starter2Prompt") },
+    { title: t("chat.starter3Title"), prompt: t("chat.starter3Prompt") },
+    { title: t("chat.starter4Title"), prompt: t("chat.starter4Prompt") },
+  ];
+}
+
+async function applyStarterPrompt(text) {
+  if (startingStarter || sending) return;
+  if (!activeChat) {
+    startingStarter = true;
+    for (const btn of messages.querySelectorAll(".starter-card")) btn.disabled = true;
+    try {
+      await startNewChat();
+    } finally {
+      startingStarter = false;
+      for (const btn of messages.querySelectorAll(".starter-card")) btn.disabled = false;
+    }
+    if (!activeChat) return;
+  }
+  promptInput.value = text;
+  syncPromptRows();
+  promptInput.focus();
+  const end = promptInput.value.length;
+  promptInput.setSelectionRange(end, end);
+}
+
 function renderEmptyChat() {
-  const empty = document.createElement("p");
+  const hasChat = Boolean(activeChat);
+  const showSettingsBtn = !chatList.length || lastAccountState?.signed_in === false;
+  const emptyKey = `${getLang()}:${hasChat ? 1 : 0}:${showSettingsBtn ? 1 : 0}`;
+  const existing = messages.firstElementChild;
+  if (existing?.classList.contains("empty-state") && existing.dataset.emptyKey === emptyKey) return;
+
+  const empty = document.createElement("section");
   empty.className = "empty-state";
-  empty.textContent = t("chat.empty");
+  empty.dataset.emptyKey = emptyKey;
+
+  const title = document.createElement("h3");
+  title.className = "empty-title";
+  title.textContent = t("chat.empty");
+
+  const hint = document.createElement("p");
+  hint.className = "empty-hint";
+  hint.textContent = hasChat ? t("chat.emptyHint") : t("chat.emptyHintNoChat");
+
+  const grid = document.createElement("div");
+  grid.className = "starter-grid";
+  grid.setAttribute("role", "group");
+  grid.setAttribute("aria-label", t("chat.startersAria"));
+
+  for (const { title: starterTitle, prompt } of getStarterPrompts()) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "starter-card";
+    button.disabled = startingStarter;
+
+    const label = document.createElement("span");
+    label.className = "starter-title";
+    label.textContent = starterTitle;
+
+    const preview = document.createElement("span");
+    preview.className = "starter-prompt";
+    preview.textContent = prompt;
+
+    button.append(label, preview);
+    button.onclick = report(() => applyStarterPrompt(prompt));
+    grid.append(button);
+  }
+
+  empty.append(title, hint, grid);
+  if (showSettingsBtn) {
+    const actions = document.createElement("div");
+    actions.className = "empty-actions";
+    const settingsBtn = document.createElement("button");
+    settingsBtn.type = "button";
+    settingsBtn.className = "empty-settings-btn";
+    settingsBtn.textContent = t("chat.openSettings");
+    settingsBtn.onclick = () => { void byId("open-preferences").click(); };
+    actions.append(settingsBtn);
+    empty.append(actions);
+  }
+
   messages.replaceChildren(empty);
 }
 
@@ -513,7 +595,7 @@ function render(state) {
   const busy = ["queued", "running", "cancelling"].includes(state.turns.at(-1)?.status);
   const nextWorkerBusy = typeof state.worker_busy === "boolean" ? (state.worker_busy || busy) : workerBusy;
   const nearBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 50;
-  if (!activeChat && !state.turns.length) {
+  if (!state.turns.length && !state.loading) {
     renderEmptyChat();
   } else {
     messages.replaceChildren(...state.turns.map((turn) => {
@@ -606,7 +688,7 @@ function render(state) {
       return item;
     }));
   }
-  if (nearBottom) messages.scrollTop = messages.scrollHeight;
+  if (state.turns.length && nearBottom) messages.scrollTop = messages.scrollHeight;
   const finished = chatBusy && !busy && state.turns.length > 0;
   const latest = state.turns.at(-1);
   byId("chat-meta").textContent = latest ? [
@@ -713,7 +795,7 @@ async function load(selected) {
   pendingSync = null;
   stateCursor = "";
   byId("sync-status").hidden = true;
-  render({ turns: [] });
+  render({ turns: [], loading: Boolean(current?.status) });
   byId("title").textContent = current?.title || t("app.title");
   for (const id of ["composer", "rename", "delete"]) byId(id).hidden = !current;
   syncNow();
@@ -1104,6 +1186,7 @@ function showAccount(state) {
     verifyBox.replaceChildren();
   }
   byId("logout").disabled = !signed_in || Boolean(deferred) || workerBusy;
+  if (lastState && !lastState.turns.length && !lastState.loading) renderEmptyChat();
 }
 
 byId("open-preferences").onclick = report(async () => {
