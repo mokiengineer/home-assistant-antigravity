@@ -18,7 +18,7 @@ function statusLabel(status) {
 function syncNow() {
   clearTimeout(syncTimer);
   pendingSync?.abort();
-  if (activeChat) void readState(activeChat);
+  return activeChat ? readState(activeChat) : Promise.resolve();
 }
 
 async function readState(chat) {
@@ -717,9 +717,8 @@ function render(state) {
   if (state.config_options && Object.keys(state.config_options).length && !settingsPending) {
     const isBusy = busy || nextWorkerBusy;
     if (
-      !lastSettingsState
-      || (!settingsLoaded && state.config_cached)
-      || (settingsLoaded && settingsDeferred !== isBusy)
+      (state.config_cached && (!lastSettingsState || !settingsLoaded || settingsDeferred !== isBusy))
+      || (!state.config_cached && isBusy && !lastSettingsState)
     ) {
       renderSettings(state.config_options, isBusy, "");
       if (state.config_cached && !isBusy) settingsLoaded = true;
@@ -770,7 +769,7 @@ async function load(selected) {
     selectedFiles = [];
     promptInput.value = "";
     syncPromptRows();
-    if (!current) activeModelName = "";
+    activeModelName = "";
     renderAttachments();
   }
   activeChat = current?.id;
@@ -788,7 +787,7 @@ async function load(selected) {
   byId("settings-summary").textContent = t("settings.title");
   byId("settings-status").textContent = "";
   for (const key of allSettingKeys) byId(key).replaceChildren();
-  if (lastUsage?.groups?.length && currentModelName()) renderUsage(lastUsage);
+  if (!current && lastUsage?.groups?.length) renderUsage(lastUsage);
   renderChatList();
   clearTimeout(syncTimer);
   pendingSync?.abort();
@@ -798,8 +797,17 @@ async function load(selected) {
   render({ turns: [], loading: Boolean(current?.status) });
   byId("title").textContent = current?.title || t("app.title");
   for (const id of ["composer", "rename", "delete"]) byId(id).hidden = !current;
-  syncNow();
-  if (byId("usage").open) loadUsage();
+  const initialSync = syncNow();
+  if (byId("usage").open) {
+    if (current) {
+      const syncedChat = activeChat;
+      void initialSync.then(() => {
+        if (activeChat === syncedChat && byId("usage").open) void loadUsage();
+      });
+    } else {
+      void loadUsage();
+    }
+  }
 }
 
 function renderChatList() {
