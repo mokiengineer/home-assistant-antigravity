@@ -2,13 +2,13 @@
 
 English | [한국어 문서 (GitHub)](https://github.com/mokiengineer/home-assistant-antigravity/blob/main/antigravity_worker/DOCS.ko.md)
 
-Use Google Antigravity CLI as a web chat directly inside Home Assistant. It has direct access to `/config` to help analyze and edit your configuration, and automatically creates pre-turn backups and runs YAML configuration checks. The web UI supports both English and Korean.
+Use Google Antigravity CLI in a dedicated AI agent Web UI directly inside Home Assistant. It has direct access to `/config` to help analyze and edit your configuration, and automatically creates pre-turn backups and runs YAML configuration checks. The web UI supports both English and Korean.
 
 ## Getting Started
 
 1. Start the app, then open **⚙ Settings → Google account** and click **Sign in with Google**.
 2. Sign in on the Google authentication page and paste the returned authorization code or callback URL.
-3. Open a **New chat** and send a request to view live progress and responses in one screen.
+3. Open a **New chat** and send a request to view live progress and responses in one screen. Empty chats show 4 clickable starter prompt cards (along with a **Google Sign-in** settings shortcut when no chats exist yet or you are signed out) that automatically start a new chat if needed and pre-fill the composer without auto-sending so you can review or tailor the prompt first.
 
 Conversation history is stored in `/data/app`, the CLI environment is stored in `/data/agent`, and tasks run sequentially one at a time. On mobile, tap the **☰** button in the top-left corner to open the drawer with your chat list, model usage limits, and settings. You can switch between `Auto (browser language)`, `한국어`, and `English` under **⚙ Settings → Language**. You can also switch the Enter key between sending messages (default) and inserting newlines (send via the button or `Ctrl/⌘+Enter`) under **⚙ Settings → Input**.
 
@@ -29,9 +29,10 @@ Conversation history is stored in `/data/app`, the CLI environment is stored in 
 - **Core File Protection (`ha-file-guard`)**: A built-in fail-closed `PreToolUse` hook automatically guards critical Home Assistant and app files across all approval modes—blocking modifications/deletions of `.storage/`, `.cloud/`, `home-assistant_v2.db*`, `secrets.yaml`/`.yml`, `hooks.json`, `/data/app`, and `/opt/antigravity`, and blocking deletion/truncation/wiping of core YAML files (such as `configuration.yaml`) and root config directories while still allowing normal YAML edits.
 - **Notifications & Titles**: Configure task persistent notifications under **⚙ Settings → Notifications** (`Failures & interruptions only` [default], `All tasks`, or `Off`). Changes take effect immediately without restarting the app, and CLI update notifications remain enabled separately. Persistent notifications show `Antigravity task completed` / `failed` / `interrupted`, a summary, and a `Task:` ID. New chats are automatically renamed with a concise summary title on the first reply, while manually renamed titles are preserved. Persistent notifications are visible to all HA users, so do not include sensitive information in prompts. There are no execution or approval timeouts, and tasks interrupted by an app restart or disconnection are not retried automatically to prevent duplicate execution.
 
-## File Attachments & Instructions
+## Attachments, Generated Media & Instructions
 
 - **File attachments**: Attach up to 6 PNG, JPEG, GIF, or WebP images or UTF-8 text, config, or code files (up to 10 MiB each). Only filenames are retained in conversation history after the task completes.
+- **Generated images & file downloads**: Generated images (PNG, JPEG, GIF, WebP) are securely captured into `/data/app/media/<chat>/` and rendered inline and in a per-turn gallery (remote `https://` image loading remains blocked). Generated non-image files are captured into `/data/app/files/<chat>/` and exposed as authenticated safe download links (`GET /api/chats/{chat}/files/{name}`) with per-turn download chips; captured media and files are cleaned up automatically when the chat is deleted.
 - **Instructions**: Contents under **⚙ Settings → Instructions** are applied to `AGENTS.md` in each new chat's working folder.
 
 ## CLI Updates
